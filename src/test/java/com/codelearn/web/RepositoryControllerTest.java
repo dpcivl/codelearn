@@ -18,9 +18,16 @@ import com.codelearn.indexing.RepositorySource;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.service.DuplicateIndexingException;
 import com.codelearn.service.IndexingTriggerService;
+import com.codelearn.service.LocalSourceProperties;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.Optional;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -46,6 +53,18 @@ class RepositoryControllerTest {
 
     @MockBean
     private RepositoryRepository repositoryRepository;
+
+    @MockBean
+    private LocalSourceProperties localSourceProperties;
+
+    // Default stub matching application.yml's local-dev defaults (enabled=true, no base
+    // directory restriction) -- design §0.5's "existing LOCAL test stays green" claim
+    // relies on this being the implicit default for every test that doesn't override it.
+    @BeforeEach
+    void defaultLocalSourceProperties() {
+        when(localSourceProperties.isEnabled()).thenReturn(true);
+        when(localSourceProperties.getResolvedAllowedBaseDirectory()).thenReturn(null);
+    }
 
     @Test
     void createWithGitSourceTypeDerivesIdentifierAndReturns202InIndexingStatus() throws Exception {
@@ -210,6 +229,151 @@ class RepositoryControllerTest {
 
         mockMvc.perform(get("/repositories/999"))
                 .andExpect(status().isNotFound());
+    }
+
+    // --- Week 5 §0: sourceType=LOCAL security hardening ---
+
+    @Test
+    void createWithLocalSourceTypeReturns403WhenLocalSourceIsDisabled() throws Exception {
+        // The application-prod.yml default (design doc week5-deployment.md §0.2) -- once
+        // this API is on a public host, LOCAL must be rejected outright.
+        when(localSourceProperties.isEnabled()).thenReturn(false);
+
+        mockMvc.perform(post("/repositories")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceType": "LOCAL", "location": "/tmp/some-repo"}
+                                """))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("disabled")));
+
+        verifyNoInteractions(indexingTriggerService);
+    }
+
+    @Test
+    void createWithLocalSourceOutsideTheAllowedBaseDirectoryReturns400(
+            @TempDir Path allowedBase, @TempDir Path outsideBase) throws Exception {
+        when(localSourceProperties.getResolvedAllowedBaseDirectory()).thenReturn(allowedBase.toRealPath());
+
+        mockMvc.perform(post("/repositories")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceType": "LOCAL", "location": "%s"}
+                                """.formatted(outsideBase.toString())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error")
+                        .value(org.hamcrest.Matchers.containsString("allowed base directory")));
+
+        verifyNoInteractions(indexingTriggerService);
+    }
+
+    @Test
+    void createWithLocalSourceViaSymlinkEscapingTheAllowedBaseDirectoryReturns400(
+            @TempDir Path allowedBase, @TempDir Path outsideBase) throws Exception {
+        // Regression-style test mirroring FileCollectorTest's symlink coverage (design
+        // §0.2/§0.4): a symlink that lives *inside* the allowed base directory but whose
+        // target resolves *outside* it must still be rejected -- a naive startsWith on the
+        // unresolved path would have missed this.
+        Path linkInsideBase = allowedBase.resolve("link-to-outside");
+        try {
+            Files.createSymbolicLink(linkInsideBase, outsideBase);
+        } catch (UnsupportedOperationException | IOException e) {
+            Assumptions.abort("Symbolic links are not supported on this OS/filesystem: " + e);
+            return;
+        }
+        when(localSourceProperties.getResolvedAllowedBaseDirectory()).thenReturn(allowedBase.toRealPath());
+
+        mockMvc.perform(post("/repositories")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceType": "LOCAL", "location": "%s"}
+                                """.formatted(linkInsideBase.toString())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error")
+                        .value(org.hamcrest.Matchers.containsString("allowed base directory")));
+
+        verifyNoInteractions(indexingTriggerService);
+    }
+
+    @Test
+    void createWithLocalSourceWithinTheAllowedBaseDirectoryStillSucceeds(@TempDir Path allowedBase)
+            throws Exception {
+        Path insideBase = allowedBase.resolve("my-repo");
+        Files.createDirectories(insideBase);
+        when(localSourceProperties.getResolvedAllowedBaseDirectory()).thenReturn(allowedBase.toRealPath());
+        Repository reserved = repositoryWithId(6L, "my-repo", RepositoryStatus.INDEXING, null);
+        when(indexingTriggerService.startIndexing(eq("my-repo"), any(LocalPathSource.class)))
+                .thenReturn(reserved);
+
+        mockMvc.perform(post("/repositories")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"identifier": "my-repo", "sourceType": "LOCAL", "location": "%s"}
+                                """.formatted(insideBase.toString())))
+                .andExpect(status().isAccepted());
+    }
+
+    @Test
+    void createWithLocalSourceThatDoesNotExistWhenBaseDirectoryIsRestrictedReturns400(
+            @TempDir Path allowedBase) throws Exception {
+        when(localSourceProperties.getResolvedAllowedBaseDirectory()).thenReturn(allowedBase.toRealPath());
+        String nonexistentLocation = allowedBase.resolve("does-not-exist").toString();
+
+        mockMvc.perform(post("/repositories")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceType": "LOCAL", "location": "%s"}
+                                """.formatted(nonexistentLocation)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error")
+                        .value(org.hamcrest.Matchers.containsString("does not exist")));
+
+        verifyNoInteractions(indexingTriggerService);
+    }
+
+    @Test
+    void createWithLocalSourceTypeReturns403WhenDisabledEvenIfABaseDirectoryIsConfigured(
+            @TempDir Path allowedBase) throws Exception {
+        // Precedence check (design §0.2 "the two checks are independent, not AND'ed"):
+        // the location below is legitimately INSIDE the configured base directory, so if
+        // requireWithinAllowedBaseDirectory ran first/instead, this would be a 202. A 403
+        // here proves requireLocalSourceEnabled short-circuits before the base-directory
+        // check is ever reached.
+        when(localSourceProperties.isEnabled()).thenReturn(false);
+        when(localSourceProperties.getResolvedAllowedBaseDirectory()).thenReturn(allowedBase.toRealPath());
+
+        mockMvc.perform(post("/repositories")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceType": "LOCAL", "location": "%s"}
+                                """.formatted(allowedBase.toString())))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("disabled")));
+
+        verifyNoInteractions(indexingTriggerService);
+    }
+
+    @Test
+    void createWithLocalSourceUsingDotDotTraversalThatEscapesTheAllowedBaseDirectoryReturns400(
+            @TempDir Path allowedBase, @TempDir Path outsideBase) throws Exception {
+        // Same intent as createWithLocalSourceOutsideTheAllowedBaseDirectoryReturns400, but
+        // with a literal ".." in the request's location string (rather than a structurally
+        // different directory) to prove the REST layer's rejection survives real path
+        // normalization, not just a prefix mismatch on two unrelated paths.
+        Path subdir = Files.createDirectory(allowedBase.resolve("subdir"));
+        Path traversalLocation = subdir.resolve(subdir.relativize(outsideBase));
+        when(localSourceProperties.getResolvedAllowedBaseDirectory()).thenReturn(allowedBase.toRealPath());
+
+        mockMvc.perform(post("/repositories")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"sourceType": "LOCAL", "location": "%s"}
+                                """.formatted(traversalLocation.toString())))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error")
+                        .value(org.hamcrest.Matchers.containsString("allowed base directory")));
+
+        verifyNoInteractions(indexingTriggerService);
     }
 
     private static void assertThatSourceIsLocalPathFor(RepositorySource source, String expectedPath) {

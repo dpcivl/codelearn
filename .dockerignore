@@ -1,0 +1,24 @@
+# Keep the Docker build context small and secret-free (design doc
+# week5-deployment.md §2.b). Only gradlew/build.gradle.kts/settings.gradle.kts/gradle/
+# and src/ are actually needed by the Dockerfile's build stage.
+
+build/
+bin/
+out/
+.gradle/
+.git/
+.github/
+.idea/
+*.iml
+
+docs/
+
+# Local-dev-only compose file and any real/local config -- never belongs in an image.
+docker-compose.yml
+docker-compose.prod.yml
+application-local.yml
+src/main/resources/application-local.yml
+.env
+.env.example
+
+*.md

@@ -91,6 +91,15 @@ voyage:
 # indexing run). Deliberately small/unmeasured defaults — see IndexingAsyncProperties'
 # Javadoc for the full rationale (design doc week4-generation-async.md §2.c).
 codelearn:
+  # Week 5: sourceType=LOCAL request handling (design doc week5-deployment.md §0). LOCAL
+  # is a "read this local directory" primitive -- harmless for a single trusted developer
+  # calling their own machine, but an unauthenticated arbitrary-file-read once this API is
+  # reachable on a public host. Left unrestricted here (enabled=true, no base directory)
+  # to keep local dev/debugging (CLAUDE.md §5's "small sample repo" workflow)
+  # frictionless; application-prod.yml overrides enabled to false.
+  local-source:
+    enabled: true
+    # allowed-base-directory: (unset here on purpose -- unrestricted for local dev)
   indexing:
     async:
       core-pool-size: 2

@@ -1,0 +1,100 @@
+# Production topology (design doc week5-deployment.md §2.a/§6, user-approved: single
+# VPS + docker-compose, IP+HTTP for now -- no domain yet, so HTTPS is deferred). Kept as
+# a SEPARATE file from the local-dev docker-compose.yml (DB-only) on purpose (design
+# §4.1) -- local development is entirely unaffected by anything in this file.
+#
+# Usage (on the server, after creating a real `.env` from `.env.example`):
+#   docker compose -f docker-compose.prod.yml --env-file .env up -d
+#
+# See docs/deployment.md for the full step-by-step runbook.
+
+services:
+  app:
+    image: ${APP_IMAGE:-ghcr.io/OWNER/codelearn:latest}
+    container_name: codelearn-app
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Activates application-prod.yml (§0: LOCAL source disabled, trimmed actuator
+      # exposure, prod logging/pool sizing).
+      SPRING_PROFILES_ACTIVE: prod
+      # Points the app at the `db` service below by its compose DNS name -- overrides
+      # application.yml's `${DB_HOST:localhost}` default, which is for local dev only.
+      DB_HOST: db
+      DB_PORT: "5432"
+    ports:
+      # IP+HTTP for now (design §2.e/§6 decision: no domain yet, so no TLS termination).
+      # Once a domain exists and DNS points at this host: remove this line, add a
+      # Caddyfile, and uncomment the `caddy` service below so Caddy becomes the only
+      # publicly reachable port (80/443).
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        # Bounds log growth on the VPS's disk (design §2.f) -- no central log
+        # aggregation in v0, just rotation so logs don't grow unbounded.
+        max-size: "10m"
+        max-file: "3"
+
+  db:
+    # Same image already validated by local dev's docker-compose.yml.
+    image: pgvector/pgvector:pg16
+    container_name: codelearn-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-codelearn}
+      POSTGRES_USER: ${DB_USER:-codelearn}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    volumes:
+      - codelearn_pgdata_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-codelearn} -d ${DB_NAME:-codelearn}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # No host port publish here on purpose -- only the `app` service needs to reach
+    # Postgres, and it does so over the compose-internal network by service name (`db`).
+    # Exposing 5432 to the host/internet would be an unnecessary extra attack surface.
+
+  # ---------------------------------------------------------------------------
+  # Reverse proxy / HTTPS -- NOT enabled yet (design §2.e/§6: no domain yet). Once a
+  # domain exists and its DNS A record points at this host:
+  #   1. create a Caddyfile next to this file:
+  #        your-domain.example {
+  #            reverse_proxy app:8080
+  #        }
+  #   2. remove the app service's "ports: - 8080:8080" line above (Caddy becomes the
+  #      only public entrypoint)
+  #   3. uncomment the service + volume below
+  #
+  # caddy:
+  #   image: caddy:2-alpine
+  #   container_name: codelearn-caddy
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./Caddyfile:/etc/caddy/Caddyfile:ro
+  #     - caddy_data:/data
+  #   depends_on:
+  #     - app
+
+volumes:
+  codelearn_pgdata_prod:
+  # caddy_data:

@@ -1,6 +1,10 @@
 package com.codelearn.web;
 
+import com.codelearn.service.LocalSourceDisabledException;
+import com.codelearn.service.LocalSourceProperties;
 import com.codelearn.web.dto.RepositorySourceType;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 
@@ -63,6 +67,50 @@ public final class RequestValidation {
         if (!allowed) {
             throw new InvalidRequestException(
                     "GIT location must start with one of " + ALLOWED_GIT_URL_PREFIXES + " (got: " + location + ")");
+        }
+    }
+
+    /**
+     * First line of defense for LOCAL sources (design doc week5-deployment.md §0.2/§0.4):
+     * rejects every LOCAL request when {@code codelearn.local-source.enabled=false}
+     * (the default in {@code application-prod.yml}), regardless of the base-directory
+     * setting below. The default local-dev profile leaves this {@code true}, so this
+     * check is a no-op there.
+     */
+    public static void requireLocalSourceEnabled(LocalSourceProperties properties) {
+        if (!properties.isEnabled()) {
+            throw new LocalSourceDisabledException();
+        }
+    }
+
+    /**
+     * Second, optional line of defense for LOCAL sources (design §0.2/§0.4): when
+     * {@code codelearn.local-source.allowed-base-directory} is configured, {@code
+     * directory} must resolve under it. Resolution uses {@link Path#toRealPath()} —
+     * symlink- and {@code ..}-aware, not a string {@code startsWith} comparison — the
+     * same lesson {@code FileCollector}'s symlink filter already applied in Week 2: a
+     * symlink that appears to live inside the allowed base directory can still point
+     * outside it, and a naive prefix check would miss that.
+     *
+     * <p>When no base directory is configured (the local-dev default), this is a no-op —
+     * matches today's unrestricted behavior exactly.
+     */
+    public static void requireWithinAllowedBaseDirectory(Path directory, LocalSourceProperties properties) {
+        Path allowedBase = properties.getResolvedAllowedBaseDirectory();
+        if (allowedBase == null) {
+            return;
+        }
+        Path real;
+        try {
+            real = directory.toRealPath();
+        } catch (IOException e) {
+            // Deliberately the same message/status regardless of *why* resolution failed
+            // (missing vs. unreadable) -- no need to hand a caller a existence oracle for
+            // paths on this server.
+            throw new InvalidRequestException("location does not exist or is not readable: " + directory);
+        }
+        if (!real.startsWith(allowedBase)) {
+            throw new InvalidRequestException("location must be within the allowed base directory");
         }
     }
 }
