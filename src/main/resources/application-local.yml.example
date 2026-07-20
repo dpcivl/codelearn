@@ -1,0 +1,7 @@
+# Copy to `application-local.yml` (gitignored) and fill in real local credentials.
+# Activate with: SPRING_PROFILES_ACTIVE=local
+# In Week 1 the only secret is the local DB password — no LLM keys yet.
+spring:
+  datasource:
+    username: codelearn
+    password: change-me-locally

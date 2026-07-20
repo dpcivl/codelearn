@@ -1,0 +1,27 @@
+# --- Build output ---
+build/
+.gradle/
+bin/
+out/
+
+# --- Secrets / local config (NEVER commit real credentials) ---
+application-local.yml
+src/main/resources/application-local.yml
+.env
+
+# --- IDE ---
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+
+# --- OS ---
+.DS_Store
+Thumbs.db
+
+# --- Logs ---
+*.log

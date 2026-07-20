@@ -1,0 +1,40 @@
+# Base config — COMMITTED, and MUST contain zero secret literals.
+# Only local defaults + ${ENV:default} placeholders. Real credentials go in
+# application-local.yml (gitignored) or environment variables.
+spring:
+  application:
+    name: codelearn
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:codelearn}
+    username: ${DB_USER:codelearn}
+    password: ${DB_PASSWORD:codelearn}
+
+  jpa:
+    hibernate:
+      # Flyway owns schema creation; Hibernate only validates entity<->schema match.
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # Embedding dimension is injected once, here, so the vector(N) column type is
+    # defined in a single place. Direction: Voyage voyage-code-3 (code-specialized,
+    # 1024 dims) — model integration itself is Week 3.
+    placeholders:
+      embedding_dim: 1024
+
+# Actuator health endpoint at /actuator/health (Week 1 health-check).
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never

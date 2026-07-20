@@ -1,0 +1,24 @@
+# Local dev database: PostgreSQL + pgvector.
+# The pgvector/pgvector image ships the vector extension binary, so
+# `CREATE EXTENSION vector` (Flyway V1) works out of the box. Do NOT swap for
+# the plain `postgres` image — the extension would be missing.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: codelearn-db
+    environment:
+      POSTGRES_DB: ${DB_NAME:-codelearn}
+      POSTGRES_USER: ${DB_USER:-codelearn}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-codelearn}
+    ports:
+      - "5432:5432"
+    volumes:
+      - codelearn_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-codelearn} -d ${DB_NAME:-codelearn}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  codelearn_pgdata:

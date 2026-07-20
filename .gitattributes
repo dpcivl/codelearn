@@ -1,0 +1,20 @@
+# Cross-platform (Windows + macOS): normalize line endings.
+# Default: treat as text, checkout/commit with LF.
+* text=auto eol=lf
+
+# Windows batch files must stay CRLF to run correctly.
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# The Gradle wrapper shell script must stay LF.
+gradlew text eol=lf
+
+# The Gradle wrapper jar is binary.
+gradle/wrapper/gradle-wrapper.jar binary
+
+# Common binary assets.
+*.jar   binary
+*.zip   binary
+*.png   binary
+*.jpg   binary
+*.ico   binary
