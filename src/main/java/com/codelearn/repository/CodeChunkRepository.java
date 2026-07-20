@@ -1,9 +1,45 @@
 package com.codelearn.repository;
 
 import com.codelearn.domain.CodeChunk;
+import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface CodeChunkRepository extends JpaRepository<CodeChunk, Long> {
     /** Removes chunks of a file being re-chunked (content changed since last index). */
     void deleteBySourceFileId(Long sourceFileId);
+
+    /**
+     * Chunks still awaiting an embedding, for the Week 3 backfill pass (design §2.d/§4-i).
+     * {@code JOIN FETCH} loads {@code sourceFile} eagerly in this one query so the caller
+     * can group results by file (and read the file's path for logging) without a further
+     * per-chunk query once this repository-method-scoped transaction has closed.
+     */
+    @Query("""
+            SELECT c FROM CodeChunk c JOIN FETCH c.sourceFile sf
+            WHERE sf.repository.id = :repositoryId AND c.embedding IS NULL
+            """)
+    List<CodeChunk> findBySourceFileRepositoryIdAndEmbeddingIsNull(@Param("repositoryId") Long repositoryId);
+
+    /**
+     * Nearest chunks to {@code queryEmbedding} within one repository, ordered by cosine
+     * distance (design §2.c). Uses hibernate-vector's {@code cosine_distance(a, b)} HQL
+     * function — contributed by {@code PGVectorFunctionContributor}, it compiles to the
+     * same {@code <=>} operator the {@code idx_code_chunk_embedding_hnsw} index (opclass
+     * {@code vector_cosine_ops}) is built for, so this query is index-eligible. Using the
+     * HQL function (rather than a native query with a manually-cast parameter) lets
+     * Hibernate resolve the {@code :queryEmbedding} parameter's SQL type from
+     * {@code c.embedding}'s own mapping, which is the safe/documented way to bind a raw
+     * {@code float[]} to a {@code vector} column parameter.
+     */
+    @Query("""
+            SELECT c FROM CodeChunk c
+            WHERE c.sourceFile.repository.id = :repositoryId AND c.embedding IS NOT NULL
+            ORDER BY cosine_distance(c.embedding, :queryEmbedding)
+            LIMIT :topK
+            """)
+    List<CodeChunk> findNearestByRepository(@Param("repositoryId") Long repositoryId,
+                                             @Param("queryEmbedding") float[] queryEmbedding,
+                                             @Param("topK") int topK);
 }

@@ -1,0 +1,48 @@
+package com.codelearn.service;
+
+import com.codelearn.domain.CodeChunk;
+import com.codelearn.domain.LlmCallLog;
+import com.codelearn.domain.Repository;
+import com.codelearn.repository.CodeChunkRepository;
+import com.codelearn.repository.LlmCallLogRepository;
+import java.util.List;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * DB-only writes for the Week 3 embedding backfill pass, kept in a separate bean for the
+ * same reason as {@link FileIndexWriter} (design §2.d/R9): its {@code @Transactional}
+ * method must go through the Spring proxy, and the slow Voyage network call always
+ * happens in the caller ({@link IndexingService}) BEFORE this method is invoked, never
+ * inside it.
+ */
+@Service
+public class EmbeddingIndexWriter {
+
+    private final CodeChunkRepository codeChunkRepository;
+    private final LlmCallLogRepository llmCallLogRepository;
+
+    public EmbeddingIndexWriter(CodeChunkRepository codeChunkRepository,
+                                 LlmCallLogRepository llmCallLogRepository) {
+        this.codeChunkRepository = codeChunkRepository;
+        this.llmCallLogRepository = llmCallLogRepository;
+    }
+
+    /**
+     * Writes one file's worth of newly-embedded chunks and logs the Voyage call (token
+     * count only; estimated_cost stays null until Week 4, same as Week 2's FILE_SUMMARY
+     * rows). {@code chunks} and {@code embeddings} must be index-aligned and same size —
+     * the caller ({@link IndexingService}) validates this and the embedding dimension
+     * before calling here (fail-fast per design §2.d/R3, never persist a wrong-shaped
+     * vector).
+     */
+    @Transactional
+    public void writeEmbeddings(Repository repository, List<CodeChunk> chunks, List<float[]> embeddings,
+                                 String model, Integer inputTokens) {
+        for (int i = 0; i < chunks.size(); i++) {
+            chunks.get(i).setEmbedding(embeddings.get(i));
+            codeChunkRepository.save(chunks.get(i));
+        }
+        llmCallLogRepository.save(new LlmCallLog(repository, model, inputTokens, null, null, "EMBEDDING"));
+    }
+}

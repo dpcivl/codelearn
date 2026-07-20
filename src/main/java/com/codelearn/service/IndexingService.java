@@ -1,14 +1,24 @@
 package com.codelearn.service;
 
+import com.codelearn.domain.CodeChunk;
+import com.codelearn.domain.FileSummary;
+import com.codelearn.domain.ModuleSummary;
 import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
+import com.codelearn.domain.SourceFile;
 import com.codelearn.indexing.ChunkResult;
 import com.codelearn.indexing.Chunker;
 import com.codelearn.indexing.FileCollector;
 import com.codelearn.indexing.LanguageDetector;
 import com.codelearn.indexing.RepositorySource;
+import com.codelearn.llm.EmbeddingBatchResult;
+import com.codelearn.llm.HierarchicalSummaryClient;
 import com.codelearn.llm.SummarizationClient;
 import com.codelearn.llm.SummaryResult;
+import com.codelearn.llm.VoyageEmbeddingClient;
+import com.codelearn.repository.CodeChunkRepository;
+import com.codelearn.repository.FileSummaryRepository;
+import com.codelearn.repository.ModuleSummaryRepository;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.repository.SourceFileRepository;
 import java.io.IOException;
@@ -18,24 +28,30 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Orchestrates the Week 2 indexing pipeline (design doc §3): resolve source -> collect
- * candidate files -> per file, hash-skip unchanged files or chunk + summarize (Haiku)
- * changed/new ones -> persist -> remove files deleted from disk -> flip repository
- * status. Runs synchronously (the @Async wrapper is a Week 4 concern, not built here).
+ * Orchestrates the indexing pipeline: resolve source -> collect candidate files -> per
+ * file, hash-skip unchanged files or chunk + summarize (Haiku) changed/new ones ->
+ * persist -> remove files deleted from disk (Week 2, design doc week2-indexing.md §3) ->
+ * embedding backfill pass -> hierarchical (module/repo) summary pass (Week 3, design doc
+ * week3-embeddings-rag.md §4) -> flip repository status. Runs synchronously (the @Async
+ * wrapper is a Week 4 concern, not built here).
  *
- * Per design R9, network calls (chunking is CPU-only but the Haiku summarization call
- * is a slow external call) happen here, OUTSIDE any DB transaction; only
- * FileIndexWriter's short per-file methods touch the DB inside a transaction.
+ * Per design R9 (both weeks), network calls (Haiku/Voyage) happen here, OUTSIDE any DB
+ * transaction; only the *IndexWriter beans' short transactional methods touch the DB.
  */
 @Service
 public class IndexingService {
@@ -47,19 +63,40 @@ public class IndexingService {
 
     private final RepositoryRepository repositoryRepository;
     private final SourceFileRepository sourceFileRepository;
+    private final FileSummaryRepository fileSummaryRepository;
+    private final CodeChunkRepository codeChunkRepository;
+    private final ModuleSummaryRepository moduleSummaryRepository;
     private final FileIndexWriter fileIndexWriter;
+    private final EmbeddingIndexWriter embeddingIndexWriter;
+    private final HierarchicalSummaryIndexWriter hierarchicalSummaryIndexWriter;
     private final SummarizationClient summarizationClient;
+    private final VoyageEmbeddingClient voyageEmbeddingClient;
+    private final HierarchicalSummaryClient hierarchicalSummaryClient;
     private final FileCollector fileCollector;
     private final Chunker chunker;
 
     public IndexingService(RepositoryRepository repositoryRepository,
                             SourceFileRepository sourceFileRepository,
+                            FileSummaryRepository fileSummaryRepository,
+                            CodeChunkRepository codeChunkRepository,
+                            ModuleSummaryRepository moduleSummaryRepository,
                             FileIndexWriter fileIndexWriter,
-                            SummarizationClient summarizationClient) {
+                            EmbeddingIndexWriter embeddingIndexWriter,
+                            HierarchicalSummaryIndexWriter hierarchicalSummaryIndexWriter,
+                            SummarizationClient summarizationClient,
+                            VoyageEmbeddingClient voyageEmbeddingClient,
+                            HierarchicalSummaryClient hierarchicalSummaryClient) {
         this.repositoryRepository = repositoryRepository;
         this.sourceFileRepository = sourceFileRepository;
+        this.fileSummaryRepository = fileSummaryRepository;
+        this.codeChunkRepository = codeChunkRepository;
+        this.moduleSummaryRepository = moduleSummaryRepository;
         this.fileIndexWriter = fileIndexWriter;
+        this.embeddingIndexWriter = embeddingIndexWriter;
+        this.hierarchicalSummaryIndexWriter = hierarchicalSummaryIndexWriter;
         this.summarizationClient = summarizationClient;
+        this.voyageEmbeddingClient = voyageEmbeddingClient;
+        this.hierarchicalSummaryClient = hierarchicalSummaryClient;
         this.fileCollector = new FileCollector();
         this.chunker = new Chunker();
     }
@@ -75,6 +112,7 @@ public class IndexingService {
         int failed = 0;
         int deleted = 0;
         try {
+            Set<String> changedModules = new HashSet<>();
             Path directory = source.resolveLocalDirectory();
             try {
                 List<Path> candidates = fileCollector.collect(directory);
@@ -85,6 +123,7 @@ public class IndexingService {
                     try {
                         if (processFile(repository, directory, relativePath, path)) {
                             processed++;
+                            changedModules.add(modulePathOf(path));
                         } else {
                             skipped++;
                         }
@@ -94,10 +133,19 @@ public class IndexingService {
                                 path, identifier, fileFailure);
                     }
                 }
-                deleted = fileIndexWriter.deleteStaleFiles(repository, scannedPaths);
+                List<String> deletedPaths = fileIndexWriter.deleteStaleFiles(repository, scannedPaths);
+                deleted = deletedPaths.size();
+                // A file being deleted (rather than reprocessed) still changes its module's
+                // membership -- it must not be treated as "unchanged" by the hierarchical
+                // summary pass below (design §2.e's incremental rule is about cost defense on
+                // truly-unchanged reindexes, not about ignoring deletions).
+                deletedPaths.forEach(deletedPath -> changedModules.add(modulePathOf(deletedPath)));
             } finally {
                 source.cleanup();
             }
+
+            runEmbeddingBackfill(repository);
+            runHierarchicalSummaryPass(repository, changedModules);
 
             repository.setStatus(RepositoryStatus.READY);
             repository.setLastIndexedAt(OffsetDateTime.now());
@@ -119,7 +167,7 @@ public class IndexingService {
         byte[] bytes = Files.readAllBytes(rootDir.resolve(relativePath));
         String contentHash = sha256Hex(bytes);
 
-        Optional<com.codelearn.domain.SourceFile> existing =
+        Optional<SourceFile> existing =
                 sourceFileRepository.findByRepositoryIdAndPath(repository.getId(), path);
         if (existing.isPresent() && existing.get().getContentHash().equals(contentHash)) {
             return false;
@@ -143,6 +191,140 @@ public class IndexingService {
 
         fileIndexWriter.writeFileResult(repository, path, contentHash, language, chunks, summary);
         return true;
+    }
+
+    /**
+     * Week 3 pass (i): fills the embedding of every code_chunk in this repository whose
+     * embedding is still null, one Voyage call per source file (design §2.d/§4-i). Fully
+     * unchanged reindexes find nothing to embed (zero Voyage calls) — this is the core
+     * cost defense (design R2). Each file's embedding failure is isolated (caught, logged,
+     * skipped) the same way a Week 2 per-file summarization failure is; it never fails the
+     * whole repository.
+     */
+    private void runEmbeddingBackfill(Repository repository) {
+        List<CodeChunk> pending =
+                codeChunkRepository.findBySourceFileRepositoryIdAndEmbeddingIsNull(repository.getId());
+        if (pending.isEmpty()) {
+            return;
+        }
+        Map<Long, List<CodeChunk>> chunksBySourceFileId = pending.stream()
+                .collect(Collectors.groupingBy(c -> c.getSourceFile().getId(), LinkedHashMap::new, Collectors.toList()));
+
+        for (List<CodeChunk> chunks : chunksBySourceFileId.values()) {
+            SourceFile sourceFile = chunks.get(0).getSourceFile();
+            try {
+                List<String> texts = chunks.stream().map(CodeChunk::getContent).toList();
+                // Slow external call — deliberately outside any @Transactional scope (R9).
+                EmbeddingBatchResult result = voyageEmbeddingClient.embed(texts);
+                if (result.embeddings().size() != chunks.size()) {
+                    throw new IllegalStateException("Voyage returned " + result.embeddings().size()
+                            + " embeddings for " + chunks.size() + " chunks in file: " + sourceFile.getPath());
+                }
+                for (float[] vector : result.embeddings()) {
+                    if (vector.length != CodeChunk.EMBEDDING_DIM) {
+                        // Fail-fast rather than silently persist a wrong-shaped vector (R3).
+                        throw new IllegalStateException("Voyage embedding dimension mismatch for file '"
+                                + sourceFile.getPath() + "': expected " + CodeChunk.EMBEDDING_DIM
+                                + " but got " + vector.length);
+                    }
+                }
+                embeddingIndexWriter.writeEmbeddings(
+                        repository, chunks, result.embeddings(), result.model(), result.inputTokens());
+            } catch (Exception embeddingFailure) {
+                log.warn("Skipping embedding backfill for file '{}' in repository '{}' after failure",
+                        sourceFile.getPath(), repository.getIdentifier(), embeddingFailure);
+            }
+        }
+    }
+
+    /**
+     * Week 3 pass (ii): regenerates module and repository summaries, but only where
+     * needed (design §2.e's incremental rule, the core defense against R7 "cost re-blowup
+     * at the upper layers"):
+     * <ul>
+     *   <li>a module is regenerated only if it is in {@code changedModules} or has no
+     *       existing {@code module_summary} row yet (first index)</li>
+     *   <li>the repository summary is regenerated only if any module changed, or it has
+     *       no existing repo summary yet (first index)</li>
+     * </ul>
+     * A fully-unchanged reindex (empty {@code changedModules}, every module/repo summary
+     * already present) makes zero Haiku calls here.
+     */
+    private void runHierarchicalSummaryPass(Repository repository, Set<String> changedModules) {
+        List<SourceFile> allFiles = sourceFileRepository.findByRepositoryId(repository.getId());
+        Map<String, List<SourceFile>> filesByModule = allFiles.stream()
+                .collect(Collectors.groupingBy(sf -> modulePathOf(sf.getPath()), LinkedHashMap::new, Collectors.toList()));
+
+        Map<Long, String> summaryTextBySourceFileId = fileSummaryRepository
+                .findBySourceFileIdIn(allFiles.stream().map(SourceFile::getId).toList())
+                .stream()
+                .collect(Collectors.toMap(fs -> fs.getSourceFile().getId(), FileSummary::getSummaryText));
+
+        Set<String> existingModuleSummaryPaths = moduleSummaryRepository.findByRepositoryId(repository.getId())
+                .stream().map(ModuleSummary::getModulePath).collect(Collectors.toSet());
+
+        for (Map.Entry<String, List<SourceFile>> entry : filesByModule.entrySet()) {
+            String modulePath = entry.getKey();
+            boolean needsRegeneration =
+                    changedModules.contains(modulePath) || !existingModuleSummaryPaths.contains(modulePath);
+            if (!needsRegeneration) {
+                continue;
+            }
+            try {
+                List<String> childSummaries = entry.getValue().stream()
+                        .sorted(Comparator.comparing(SourceFile::getPath))
+                        .map(sf -> summaryTextBySourceFileId.get(sf.getId()))
+                        .filter(Objects::nonNull)
+                        .toList();
+                if (childSummaries.isEmpty()) {
+                    continue;
+                }
+                // Slow external call — deliberately outside any @Transactional scope (R9).
+                SummaryResult result = hierarchicalSummaryClient.summarizeModule(modulePath, childSummaries);
+                hierarchicalSummaryIndexWriter.writeModuleSummary(repository, modulePath, result);
+            } catch (Exception moduleFailure) {
+                log.warn("Skipping module summary for '{}' in repository '{}' after failure",
+                        modulePath, repository.getIdentifier(), moduleFailure);
+            }
+        }
+
+        hierarchicalSummaryIndexWriter.deleteOrphanedModuleSummaries(repository, filesByModule.keySet());
+
+        boolean regenerateRepoSummary = !changedModules.isEmpty() || repository.getRepoSummaryText() == null;
+        if (!regenerateRepoSummary) {
+            return;
+        }
+        List<ModuleSummary> moduleSummaries = moduleSummaryRepository.findByRepositoryId(repository.getId());
+        if (moduleSummaries.isEmpty()) {
+            // No modules remain to summarize (e.g. every file in the repository was just
+            // deleted, so deleteOrphanedModuleSummaries() above removed the last
+            // module_summary rows). Leaving repository.repo_summary_* untouched here would
+            // keep describing modules that no longer exist; clear it instead. The repo
+            // still indexed successfully, so it stays READY -- just with no summary.
+            if (repository.getRepoSummaryText() != null) {
+                hierarchicalSummaryIndexWriter.clearRepositorySummary(repository);
+            }
+            return;
+        }
+        try {
+            List<String> texts = moduleSummaries.stream()
+                    .sorted(Comparator.comparing(ModuleSummary::getModulePath))
+                    .map(ModuleSummary::getSummaryText)
+                    .toList();
+            // Slow external call — deliberately outside any @Transactional scope (R9).
+            SummaryResult result =
+                    hierarchicalSummaryClient.summarizeRepository(repository.getIdentifier(), texts);
+            hierarchicalSummaryIndexWriter.writeRepositorySummary(repository, result);
+        } catch (Exception repoSummaryFailure) {
+            log.warn("Skipping repository summary for '{}' after failure",
+                    repository.getIdentifier(), repoSummaryFailure);
+        }
+    }
+
+    /** Module boundary = a file's immediate parent directory (design §2.e); "" for root files. */
+    private static String modulePathOf(String filePath) {
+        int lastSlash = filePath.lastIndexOf('/');
+        return lastSlash < 0 ? "" : filePath.substring(0, lastSlash);
     }
 
     private static String normalize(Path relativePath) {

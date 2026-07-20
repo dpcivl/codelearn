@@ -11,6 +11,7 @@ import com.codelearn.repository.CodeChunkRepository;
 import com.codelearn.repository.FileSummaryRepository;
 import com.codelearn.repository.LlmCallLogRepository;
 import com.codelearn.repository.SourceFileRepository;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.springframework.stereotype.Service;
@@ -82,18 +83,21 @@ public class FileIndexWriter {
      * current scan (i.e. the file no longer exists on disk). DB-level ON DELETE CASCADE
      * removes the associated file_summary/code_chunk rows.
      *
-     * @return number of deleted files
+     * @return the paths of the deleted files. Week 3's hierarchical summary pass folds
+     *         each deleted path's module into {@code changedModules} too (IndexingService)
+     *         — a module that lost a file is not "unchanged" even though no file was
+     *         reprocessed, so its summary must not be silently left stale.
      */
     @Transactional
-    public int deleteStaleFiles(Repository repository, Set<String> scannedPaths) {
+    public List<String> deleteStaleFiles(Repository repository, Set<String> scannedPaths) {
         List<SourceFile> existing = sourceFileRepository.findByRepositoryId(repository.getId());
-        int deleted = 0;
+        List<String> deletedPaths = new ArrayList<>();
         for (SourceFile sourceFile : existing) {
             if (!scannedPaths.contains(sourceFile.getPath())) {
                 sourceFileRepository.delete(sourceFile);
-                deleted++;
+                deletedPaths.add(sourceFile.getPath());
             }
         }
-        return deleted;
+        return deletedPaths;
     }
 }

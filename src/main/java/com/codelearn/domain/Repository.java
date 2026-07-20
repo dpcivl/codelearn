@@ -30,6 +30,21 @@ public class Repository {
     @Column(name = "last_indexed_at")
     private OffsetDateTime lastIndexedAt;
 
+    // Week 3 hierarchical summary, repo level (design §2.e). 1:1 with this row, so it is
+    // stored directly here rather than in a separate table (see design's rejected-table
+    // rationale) — always null until the first successful repository-summary pass.
+    @Column(name = "repo_summary_text", columnDefinition = "text")
+    private String repoSummaryText;
+
+    @Column(name = "repo_summary_token_count")
+    private Integer repoSummaryTokenCount;
+
+    @Column(name = "repo_summary_model")
+    private String repoSummaryModel;
+
+    @Column(name = "repo_summary_generated_at")
+    private OffsetDateTime repoSummaryGeneratedAt;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
@@ -72,6 +87,38 @@ public class Repository {
 
     public void setLastIndexedAt(OffsetDateTime lastIndexedAt) {
         this.lastIndexedAt = lastIndexedAt;
+    }
+
+    public String getRepoSummaryText() {
+        return repoSummaryText;
+    }
+
+    public void setRepoSummaryText(String repoSummaryText) {
+        this.repoSummaryText = repoSummaryText;
+    }
+
+    public Integer getRepoSummaryTokenCount() {
+        return repoSummaryTokenCount;
+    }
+
+    public void setRepoSummaryTokenCount(Integer repoSummaryTokenCount) {
+        this.repoSummaryTokenCount = repoSummaryTokenCount;
+    }
+
+    public String getRepoSummaryModel() {
+        return repoSummaryModel;
+    }
+
+    public void setRepoSummaryModel(String repoSummaryModel) {
+        this.repoSummaryModel = repoSummaryModel;
+    }
+
+    public OffsetDateTime getRepoSummaryGeneratedAt() {
+        return repoSummaryGeneratedAt;
+    }
+
+    public void setRepoSummaryGeneratedAt(OffsetDateTime repoSummaryGeneratedAt) {
+        this.repoSummaryGeneratedAt = repoSummaryGeneratedAt;
     }
 
     public OffsetDateTime getCreatedAt() {

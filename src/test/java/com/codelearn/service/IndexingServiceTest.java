@@ -3,6 +3,7 @@ package com.codelearn.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
@@ -13,17 +14,22 @@ import com.codelearn.TestcontainersConfiguration;
 import com.codelearn.domain.CodeChunk;
 import com.codelearn.domain.FileSummary;
 import com.codelearn.domain.LlmCallLog;
+import com.codelearn.domain.ModuleSummary;
 import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
 import com.codelearn.domain.SourceFile;
 import com.codelearn.indexing.GitCloneSource;
 import com.codelearn.indexing.LocalPathSource;
 import com.codelearn.indexing.RepositorySource;
+import com.codelearn.llm.EmbeddingBatchResult;
+import com.codelearn.llm.HierarchicalSummaryClient;
 import com.codelearn.llm.SummarizationClient;
 import com.codelearn.llm.SummaryResult;
+import com.codelearn.llm.VoyageEmbeddingClient;
 import com.codelearn.repository.CodeChunkRepository;
 import com.codelearn.repository.FileSummaryRepository;
 import com.codelearn.repository.LlmCallLogRepository;
+import com.codelearn.repository.ModuleSummaryRepository;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.repository.SourceFileRepository;
 import java.io.IOException;
@@ -36,6 +42,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
@@ -73,8 +80,35 @@ class IndexingServiceTest {
     @Autowired
     private LlmCallLogRepository llmCallLogRepository;
 
+    @Autowired
+    private ModuleSummaryRepository moduleSummaryRepository;
+
     @MockBean
     private SummarizationClient summarizationClient;
+
+    // Week 3: both mocked the same way as summarizationClient, so no test in this class
+    // (existing or new) ever makes a real Voyage/Haiku network call or spends a real
+    // token. Stubbed with sane defaults in stubExternalCalls() below so every existing
+    // Week 2 test keeps working unmodified; individual Week 3 tests re-stub/verify as
+    // needed.
+    @MockBean
+    private VoyageEmbeddingClient voyageEmbeddingClient;
+
+    @MockBean
+    private HierarchicalSummaryClient hierarchicalSummaryClient;
+
+    @BeforeEach
+    void stubExternalCalls() {
+        when(voyageEmbeddingClient.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<float[]> vectors = texts.stream().map(t -> new float[CodeChunk.EMBEDDING_DIM]).toList();
+            return new EmbeddingBatchResult(vectors, "voyage-code-3-test", texts.size() * 10);
+        });
+        when(hierarchicalSummaryClient.summarizeModule(anyString(), anyList()))
+                .thenReturn(new SummaryResult("a module summary", "haiku-test", 20, 10));
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenReturn(new SummaryResult("a repository summary", "haiku-test", 30, 15));
+    }
 
     @Test
     void firstRunCreatesSourceFilesChunksSummariesAndLlmCallLogs(@TempDir Path repoDir) throws Exception {
@@ -106,9 +140,22 @@ class IndexingServiceTest {
 
         verify(summarizationClient, times(SAMPLE_REPO_FILE_COUNT))
                 .summarizeFile(anyString(), any(), anyString());
-        assertThat(llmCallLogRepository.findAll().stream()
+        List<LlmCallLog> logsForRepo = llmCallLogRepository.findAll().stream()
                 .filter(log -> log.getRepository() != null && log.getRepository().getId().equals(repository.getId()))
-                .count()).isEqualTo(SAMPLE_REPO_FILE_COUNT);
+                .toList();
+        // Week 3 adds two more purposes on top of Week 2's FILE_SUMMARY (design §2.g):
+        // one EMBEDDING call per file (all 5 sample files produce at least one chunk) and
+        // one MODULE_SUMMARY call (the flat sample repo is a single "" module) plus one
+        // REPO_SUMMARY call, both on first index.
+        assertThat(logsForRepo.stream().filter(l -> "FILE_SUMMARY".equals(l.getPurpose())).count())
+                .isEqualTo(SAMPLE_REPO_FILE_COUNT);
+        assertThat(logsForRepo.stream().filter(l -> "EMBEDDING".equals(l.getPurpose())).count())
+                .isEqualTo(SAMPLE_REPO_FILE_COUNT);
+        assertThat(logsForRepo.stream().filter(l -> "MODULE_SUMMARY".equals(l.getPurpose())).count())
+                .isEqualTo(1);
+        assertThat(logsForRepo.stream().filter(l -> "REPO_SUMMARY".equals(l.getPurpose())).count())
+                .isEqualTo(1);
+        assertThat(logsForRepo).allSatisfy(l -> assertThat(l.getEstimatedCost()).isNull()); // deferred to W4
     }
 
     @Test
@@ -127,6 +174,12 @@ class IndexingServiceTest {
         // Still only the first run's worth of calls — the hash-skip prevented any new ones.
         verify(summarizationClient, times(SAMPLE_REPO_FILE_COUNT))
                 .summarizeFile(anyString(), any(), anyString());
+        // Week 3's core cost-defense assertions (design R2/R7): a fully-unchanged reindex
+        // must not re-embed already-embedded chunks, and must not regenerate module/repo
+        // summaries that already exist. Both stay at the first run's counts, not double.
+        verify(voyageEmbeddingClient, times(SAMPLE_REPO_FILE_COUNT)).embed(anyList());
+        verify(hierarchicalSummaryClient, times(1)).summarizeModule(anyString(), anyList());
+        verify(hierarchicalSummaryClient, times(1)).summarizeRepository(anyString(), anyList());
     }
 
     @Test
@@ -169,6 +222,13 @@ class IndexingServiceTest {
         // across both runs combined it must have been called exactly once.
         verify(summarizationClient, times(1)).summarizeFile(eq("utils.py"), any(), anyString());
         verify(summarizationClient, times(2)).summarizeFile(eq("Calculator.java"), any(), anyString());
+
+        // Week 3: the sample repo is flat (every file lives in the "" root module), so
+        // one changed file makes that module "changed" -> its module summary AND the
+        // repository summary are regenerated a second time (design §2.e's incremental
+        // rule, positive case: this is NOT the "fully unchanged" no-op path).
+        verify(hierarchicalSummaryClient, times(2)).summarizeModule(eq(""), anyList());
+        verify(hierarchicalSummaryClient, times(2)).summarizeRepository(anyString(), anyList());
     }
 
     @Test
@@ -193,6 +253,12 @@ class IndexingServiceTest {
         // ON DELETE CASCADE FK and must be verified independently, not assumed.
         assertThat(fileSummaryRepository.findAll().stream()
                 .noneMatch(s -> s.getSourceFile().getId().equals(toDelete.getId()))).isTrue();
+
+        // Week 3: a deletion-only change (no file was reprocessed) still changes the ""
+        // root module's membership, so its summary must be regenerated too — proves the
+        // deletedPaths -> changedModules wiring in IndexingService, not just the
+        // processFile -> changedModules path already covered by the test above.
+        verify(hierarchicalSummaryClient, times(2)).summarizeModule(eq(""), anyList());
     }
 
     @Test
@@ -307,6 +373,10 @@ class IndexingServiceTest {
         Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
         List<LlmCallLog> logs = llmCallLogRepository.findAll().stream()
                 .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                // Week 3 adds EMBEDDING/MODULE_SUMMARY/REPO_SUMMARY rows for the same
+                // repository on this same run; this test is specifically about the
+                // FILE_SUMMARY row's field-mapping, so scope down to it.
+                .filter(l -> "FILE_SUMMARY".equals(l.getPurpose()))
                 .toList();
         assertThat(logs).hasSize(1);
         LlmCallLog logEntry = logs.get(0);
@@ -392,6 +462,395 @@ class IndexingServiceTest {
 
         Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
         assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.FAILED);
+    }
+
+    // --- Week 3 tests added by agent-a-coder (embedding backfill + hierarchical summary) ---
+
+    @Test
+    void embeddingBackfillSendsOneVoyageCallPerFileAndEveryChunkEndsUpEmbedded(@TempDir Path repoDir)
+            throws Exception {
+        stubSummaries();
+        copySampleRepo(repoDir);
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        // All 5 sample-repo files produce at least one chunk (design §2.d: one Voyage
+        // call per file, chunks batched together within that call).
+        verify(voyageEmbeddingClient, times(SAMPLE_REPO_FILE_COUNT)).embed(anyList());
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        List<Long> fileIds = sourceFileRepository.findByRepositoryId(repository.getId()).stream()
+                .map(SourceFile::getId).toList();
+        List<CodeChunk> chunksForThisRepo = codeChunkRepository.findAll().stream()
+                .filter(c -> fileIds.contains(c.getSourceFile().getId()))
+                .toList();
+        assertThat(chunksForThisRepo).isNotEmpty();
+        assertThat(chunksForThisRepo)
+                .allSatisfy(c -> assertThat(c.getEmbedding()).hasSize(CodeChunk.EMBEDDING_DIM));
+    }
+
+    @Test
+    void reindexHealsPreExistingNullEmbeddingChunksEvenWhenTheFileItselfIsUnchanged(@TempDir Path repoDir)
+            throws Exception {
+        // Design §7 open-decision #7's stated side effect: the backfill pass also heals
+        // Week-2-era (pre-Week-3) chunks whose embedding was never filled, on the very
+        // next reindex, even though the file's content (and hence its hash) never changed.
+        stubSummaries();
+        copySampleRepo(repoDir);
+        String identifier = LocalPathSource.identifierFor(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        List<Long> fileIds = sourceFileRepository.findByRepositoryId(repository.getId()).stream()
+                .map(SourceFile::getId).toList();
+        CodeChunk chunkToNull = codeChunkRepository.findAll().stream()
+                .filter(c -> fileIds.contains(c.getSourceFile().getId()))
+                .findFirst().orElseThrow();
+        Long nulledChunkId = chunkToNull.getId();
+        chunkToNull.setEmbedding(null);
+        codeChunkRepository.save(chunkToNull);
+
+        IndexingResult second = indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        assertThat(second.processed()).isZero(); // no file content changed
+        // One extra embed() call beyond the first run's SAMPLE_REPO_FILE_COUNT, for the
+        // single file whose chunk we manually nulled out.
+        verify(voyageEmbeddingClient, times(SAMPLE_REPO_FILE_COUNT + 1)).embed(anyList());
+        CodeChunk healed = codeChunkRepository.findById(nulledChunkId).orElseThrow();
+        assertThat(healed.getEmbedding()).hasSize(CodeChunk.EMBEDDING_DIM);
+    }
+
+    @Test
+    void embeddingDimensionMismatchFailsOnlyThatFileNotTheWholeRepository(@TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Bad.java"), "public class Bad {}\n");
+        Files.writeString(repoDir.resolve("Good.java"), "public class Good {}\n");
+        when(voyageEmbeddingClient.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            if (texts.stream().anyMatch(t -> t.contains("Bad"))) {
+                // Wrong dimension (design R3: fail-fast, never silently persist a
+                // wrong-shaped vector).
+                return new EmbeddingBatchResult(List.of(new float[10]), "voyage-test", 5);
+            }
+            List<float[]> vectors = texts.stream().map(t -> new float[CodeChunk.EMBEDDING_DIM]).toList();
+            return new EmbeddingBatchResult(vectors, "voyage-test", texts.size() * 10);
+        });
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY); // not FAILED
+        SourceFile badFile = sourceFileRepository.findByRepositoryIdAndPath(repository.getId(), "Bad.java")
+                .orElseThrow();
+        SourceFile goodFile = sourceFileRepository.findByRepositoryIdAndPath(repository.getId(), "Good.java")
+                .orElseThrow();
+        assertThat(codeChunkRepository.findAll().stream()
+                .filter(c -> c.getSourceFile().getId().equals(badFile.getId())))
+                .allSatisfy(c -> assertThat(c.getEmbedding()).isNull());
+        assertThat(codeChunkRepository.findAll().stream()
+                .filter(c -> c.getSourceFile().getId().equals(goodFile.getId())))
+                .allSatisfy(c -> assertThat(c.getEmbedding()).hasSize(CodeChunk.EMBEDDING_DIM));
+    }
+
+    @Test
+    void hierarchicalSummaryPassGroupsFilesByImmediateParentDirectoryAsTheModule(@TempDir Path repoDir)
+            throws Exception {
+        stubSummaries();
+        Files.createDirectories(repoDir.resolve("moduleA"));
+        Files.createDirectories(repoDir.resolve("moduleB"));
+        Files.writeString(repoDir.resolve("RootFile.java"), "public class RootFile {}\n");
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA {}\n");
+        Files.writeString(repoDir.resolve("moduleB/FileB.java"), "public class FileB {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        // Root files fall into the "" pseudo-module; each subdirectory is its own module
+        // (design §2.e — module boundary = immediate parent directory).
+        verify(hierarchicalSummaryClient, times(1)).summarizeModule(eq(""), anyList());
+        verify(hierarchicalSummaryClient, times(1)).summarizeModule(eq("moduleA"), anyList());
+        verify(hierarchicalSummaryClient, times(1)).summarizeModule(eq("moduleB"), anyList());
+        verify(hierarchicalSummaryClient, times(1)).summarizeRepository(anyString(), anyList());
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(moduleSummaryRepository.findByRepositoryId(repository.getId()))
+                .extracting(ModuleSummary::getModulePath)
+                .containsExactlyInAnyOrder("", "moduleA", "moduleB");
+    }
+
+    @Test
+    void changingOnlyOneModuleRegeneratesOnlyThatModulesSummaryNotSiblingModules(@TempDir Path repoDir)
+            throws Exception {
+        stubSummaries();
+        Files.createDirectories(repoDir.resolve("moduleA"));
+        Files.createDirectories(repoDir.resolve("moduleB"));
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA {}\n");
+        Files.writeString(repoDir.resolve("moduleB/FileB.java"), "public class FileB {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA { void changed() {} }\n");
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        verify(hierarchicalSummaryClient, times(2)).summarizeModule(eq("moduleA"), anyList());
+        // moduleB was never touched by either run -> still just the first run's call.
+        verify(hierarchicalSummaryClient, times(1)).summarizeModule(eq("moduleB"), anyList());
+        // The repository summary DOES regenerate, since some module changed.
+        verify(hierarchicalSummaryClient, times(2)).summarizeRepository(anyString(), anyList());
+    }
+
+    @Test
+    void deletingTheLastFileInAModuleDeletesItsOrphanedModuleSummary(@TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        Files.createDirectories(repoDir.resolve("moduleA"));
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA {}\n");
+        Files.writeString(repoDir.resolve("Root.java"), "public class Root {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleA"))
+                .isPresent();
+
+        Files.delete(repoDir.resolve("moduleA/FileA.java"));
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleA"))
+                .isEmpty();
+    }
+
+    @Test
+    void moduleSummaryFailureIsIsolatedAndDoesNotAbortTheRun(@TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        Files.createDirectories(repoDir.resolve("moduleA"));
+        Files.createDirectories(repoDir.resolve("moduleB"));
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA {}\n");
+        Files.writeString(repoDir.resolve("moduleB/FileB.java"), "public class FileB {}\n");
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleA"), anyList()))
+                .thenThrow(new RuntimeException("simulated Haiku failure"));
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleB"), anyList()))
+                .thenReturn(new SummaryResult("module B summary", "haiku-test", 10, 5));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY); // not FAILED
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleA"))
+                .isEmpty();
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleB"))
+                .isPresent();
+    }
+
+    @Test
+    void repeatedUnchangedReindexesNeverRepeatModuleOrRepoSummaryCalls(@TempDir Path repoDir) throws Exception {
+        // Belt-and-suspenders around the "changedModules empty -> zero calls" rule across
+        // more than one repeated no-op reindex (not just a single second run).
+        stubSummaries();
+        copySampleRepo(repoDir);
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        verify(hierarchicalSummaryClient, times(1)).summarizeModule(eq(""), anyList());
+        verify(hierarchicalSummaryClient, times(1)).summarizeRepository(anyString(), anyList());
+    }
+
+    // --- Gap-closing tests added by qa-tester (Week 3 audit) ---
+
+    @Test
+    void hierarchicalSummaryModuleInputContainsChildSummariesNotRawFileContent(@TempDir Path repoDir)
+            throws Exception {
+        // Every existing hierarchical test only matches summarizeModule(eq(modulePath),
+        // anyList()) without ever inspecting what's inside the list -- so the core
+        // architecture invariant ("input is always the child summary, never raw
+        // source", CLAUDE.md §4 / design §2.e) was asserted-by-mock-call-shape only,
+        // never actually proven on real content. Prove it directly: a unique marker
+        // string that only exists in the raw file content must never reach the
+        // hierarchical client's input list.
+        String rawSourceMarker = "RAW_SOURCE_MARKER_SHOULD_NEVER_REACH_HAIKU";
+        when(summarizationClient.summarizeFile(anyString(), any(), anyString()))
+                .thenReturn(new SummaryResult("clean file summary text", "haiku-test", 42, 12));
+        Files.writeString(repoDir.resolve("Marker.java"),
+                "public class Marker { String s = \"" + rawSourceMarker + "\"; }\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> childSummariesCaptor = ArgumentCaptor.forClass(List.class);
+        verify(hierarchicalSummaryClient).summarizeModule(eq(""), childSummariesCaptor.capture());
+        List<String> childSummaries = childSummariesCaptor.getValue();
+        assertThat(childSummaries).containsExactly("clean file summary text");
+        assertThat(childSummaries).noneMatch(s -> s.contains(rawSourceMarker));
+    }
+
+    @Test
+    void embeddingBatchSizeMismatchIsIsolatedAndDoesNotFailTheWholeRepository(@TempDir Path repoDir)
+            throws Exception {
+        // Distinct branch from embeddingDimensionMismatchFailsOnlyThatFileNotTheWholeRepository:
+        // that test covers the per-vector dimension check; this covers the earlier
+        // `result.embeddings().size() != chunks.size()` guard, which fires when Voyage
+        // returns a genuinely truncated/partial batch (fewer vectors than chunks sent).
+        // Requires a file with more than one chunk -- a >100-line file with an
+        // unrecognized extension takes the fixed-window chunker path (100-line window,
+        // 10-line overlap) and reliably produces 3 chunks.
+        stubSummaries();
+        String manyLines = java.util.stream.IntStream.range(0, 250)
+                .mapToObj(i -> "line " + i)
+                .collect(java.util.stream.Collectors.joining("\n"));
+        Files.writeString(repoDir.resolve("Partial.dat"), manyLines);
+        Files.writeString(repoDir.resolve("Good.java"), "public class Good {}\n");
+        when(voyageEmbeddingClient.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            if (texts.size() > 1) {
+                // Fewer embeddings returned than chunks requested (partial batch).
+                return new EmbeddingBatchResult(
+                        List.of(new float[CodeChunk.EMBEDDING_DIM]), "voyage-test", 5);
+            }
+            List<float[]> vectors = texts.stream().map(t -> new float[CodeChunk.EMBEDDING_DIM]).toList();
+            return new EmbeddingBatchResult(vectors, "voyage-test", texts.size() * 10);
+        });
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY); // not FAILED
+        SourceFile partialFile = sourceFileRepository.findByRepositoryIdAndPath(repository.getId(), "Partial.dat")
+                .orElseThrow();
+        SourceFile goodFile = sourceFileRepository.findByRepositoryIdAndPath(repository.getId(), "Good.java")
+                .orElseThrow();
+        assertThat(codeChunkRepository.findAll()).filteredOn(c -> c.getSourceFile().getId().equals(partialFile.getId()))
+                .hasSizeGreaterThan(1) // sanity: this file really did produce multiple chunks
+                .allSatisfy(c -> assertThat(c.getEmbedding()).isNull()); // whole file's batch left unembedded
+        assertThat(codeChunkRepository.findAll())
+                .filteredOn(c -> c.getSourceFile().getId().equals(goodFile.getId()))
+                .allSatisfy(c -> assertThat(c.getEmbedding()).hasSize(CodeChunk.EMBEDDING_DIM));
+    }
+
+    @Test
+    void llmCallLogRecordsModelAndTokenCountsForEmbeddingModuleAndRepoSummaryPurposes(@TempDir Path repoDir)
+            throws Exception {
+        // firstRunCreatesSourceFilesChunksSummariesAndLlmCallLogs only checks the COUNT
+        // of EMBEDDING/MODULE_SUMMARY/REPO_SUMMARY rows -- none of the three writer
+        // methods (EmbeddingIndexWriter.writeEmbeddings, and
+        // HierarchicalSummaryIndexWriter's writeModuleSummary/writeRepositorySummary)
+        // had their model/input-token/output-token field-mapping actually verified.
+        stubSummaries();
+        when(voyageEmbeddingClient.embed(anyList())).thenReturn(
+                new EmbeddingBatchResult(List.of(new float[CodeChunk.EMBEDDING_DIM]), "voyage-code-3-x", 111));
+        when(hierarchicalSummaryClient.summarizeModule(anyString(), anyList()))
+                .thenReturn(new SummaryResult("module summary", "haiku-module-x", 22, 33));
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenReturn(new SummaryResult("repo summary", "haiku-repo-x", 44, 55));
+        Files.writeString(repoDir.resolve("One.java"), "public class One {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        List<LlmCallLog> logs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .toList();
+
+        LlmCallLog embeddingLog =
+                logs.stream().filter(l -> "EMBEDDING".equals(l.getPurpose())).findFirst().orElseThrow();
+        assertThat(embeddingLog.getModel()).isEqualTo("voyage-code-3-x");
+        assertThat(embeddingLog.getInputTokens()).isEqualTo(111);
+        assertThat(embeddingLog.getOutputTokens()).isNull(); // no output-token concept for embeddings
+
+        LlmCallLog moduleLog =
+                logs.stream().filter(l -> "MODULE_SUMMARY".equals(l.getPurpose())).findFirst().orElseThrow();
+        assertThat(moduleLog.getModel()).isEqualTo("haiku-module-x");
+        assertThat(moduleLog.getInputTokens()).isEqualTo(22);
+        assertThat(moduleLog.getOutputTokens()).isEqualTo(33);
+
+        LlmCallLog repoLog =
+                logs.stream().filter(l -> "REPO_SUMMARY".equals(l.getPurpose())).findFirst().orElseThrow();
+        assertThat(repoLog.getModel()).isEqualTo("haiku-repo-x");
+        assertThat(repoLog.getInputTokens()).isEqualTo(44);
+        assertThat(repoLog.getOutputTokens()).isEqualTo(55);
+
+        assertThat(logs).allSatisfy(l -> assertThat(l.getEstimatedCost()).isNull());
+    }
+
+    @Test
+    void deletingAllFilesClearsTheStaleRepositorySummaryInsteadOfLeavingItStale(@TempDir Path repoDir)
+            throws Exception {
+        // Adversarial edge case: a repo where every file is deleted. Previously,
+        // deleteOrphanedModuleSummaries() removed every module_summary row FIRST, and only
+        // then did the regenerateRepoSummary branch re-query
+        // moduleSummaryRepository.findByRepositoryId -- which was now empty, hitting
+        // `if (moduleSummaries.isEmpty()) return;` without ever touching
+        // repository.repo_summary_*. That left the repository with a stale summary
+        // describing modules that no longer existed (with no FAILED/warning signal). This
+        // was reported to agent-a-coder (see qa-tester's original report) and fixed: the
+        // moduleSummaries.isEmpty() branch now clears repo_summary_* via
+        // HierarchicalSummaryIndexWriter.clearRepositorySummary() instead of returning
+        // with stale data.
+        stubSummaries();
+        java.util.concurrent.atomic.AtomicInteger repoSummaryCounter = new java.util.concurrent.atomic.AtomicInteger();
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList())).thenAnswer(invocation ->
+                new SummaryResult("repo summary v" + repoSummaryCounter.incrementAndGet(), "haiku-test", 30, 15));
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getRepoSummaryText()).isEqualTo("repo summary v1");
+        assertThat(moduleSummaryRepository.findByRepositoryId(repository.getId())).isNotEmpty();
+
+        Files.delete(repoDir.resolve("Solo.java"));
+        IndexingResult second = indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        assertThat(second.deleted()).isEqualTo(1);
+        Repository afterAllDeleted = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(afterAllDeleted.getStatus()).isEqualTo(RepositoryStatus.READY); // not FAILED, just empty
+        assertThat(moduleSummaryRepository.findByRepositoryId(afterAllDeleted.getId())).isEmpty();
+        // The fix: repo_summary_* is cleared (null), not left describing a vanished module.
+        assertThat(afterAllDeleted.getRepoSummaryText()).isNull();
+        assertThat(afterAllDeleted.getRepoSummaryTokenCount()).isNull();
+        assertThat(afterAllDeleted.getRepoSummaryModel()).isNull();
+        assertThat(afterAllDeleted.getRepoSummaryGeneratedAt()).isNull();
+        // Clearing is a pure DB write, not a Haiku call: still only the one repo-summary
+        // call from the first index above.
+        verify(hierarchicalSummaryClient, times(1)).summarizeRepository(anyString(), anyList());
+
+        // Confirms the repo heals when a file is added back: the module (and hence the
+        // repo) becomes "changed" again and gets a fresh summary.
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+        Repository healedAgain = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(healedAgain.getRepoSummaryText()).isEqualTo("repo summary v2");
+    }
+
+    @Test
+    void repositorySummaryFailureIsIsolatedAndDoesNotAbortTheRunOrLoseTheModuleSummaries(@TempDir Path repoDir)
+            throws Exception {
+        // The `catch (Exception repoSummaryFailure)` branch in
+        // runHierarchicalSummaryPass was never exercised by any existing test --
+        // moduleSummaryFailureIsIsolatedAndDoesNotAbortTheRun only fails the MODULE
+        // call, never the REPO call. A Haiku failure at the top of the hierarchy must
+        // not roll back or invalidate the module summaries that were already
+        // successfully written in the same pass.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenThrow(new RuntimeException("simulated Haiku failure at repo level"));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY); // not FAILED
+        assertThat(repository.getRepoSummaryText()).isNull(); // never successfully written
+        // The module summary pass ran to completion before the repo-level failure and
+        // must not have been rolled back by it (they are separate @Transactional calls).
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), ""))
+                .isPresent();
     }
 
     private static void runGit(Path workingDir, String... args) throws IOException, InterruptedException {

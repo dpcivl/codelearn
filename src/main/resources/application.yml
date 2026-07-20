@@ -52,3 +52,17 @@ anthropic:
   temperature: 0.2
   connect-timeout-seconds: 5
   read-timeout-seconds: 30
+
+# Voyage embeddings (Week 3's second external LLM call): voyage-code-3, code-specialized.
+# api-key is NEVER a literal here — only the VOYAGE_API_KEY env var, or
+# application-local.yml (gitignored) for local dev. output-dimension is requested
+# explicitly on every call so the response always matches code_chunk's vector(1024)
+# column (see the embedding_dim placeholder above) instead of relying on the model's
+# default dimension.
+voyage:
+  api-key: ${VOYAGE_API_KEY:}
+  base-url: ${VOYAGE_BASE_URL:https://api.voyageai.com}
+  model: ${VOYAGE_MODEL:voyage-code-3}
+  output-dimension: 1024
+  connect-timeout-seconds: 5
+  read-timeout-seconds: 30
