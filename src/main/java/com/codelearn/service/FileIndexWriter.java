@@ -6,11 +6,13 @@ import com.codelearn.domain.LlmCallLog;
 import com.codelearn.domain.Repository;
 import com.codelearn.domain.SourceFile;
 import com.codelearn.indexing.ChunkResult;
+import com.codelearn.llm.LlmCostCalculator;
 import com.codelearn.llm.SummaryResult;
 import com.codelearn.repository.CodeChunkRepository;
 import com.codelearn.repository.FileSummaryRepository;
 import com.codelearn.repository.LlmCallLogRepository;
 import com.codelearn.repository.SourceFileRepository;
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -32,21 +34,25 @@ public class FileIndexWriter {
     private final FileSummaryRepository fileSummaryRepository;
     private final CodeChunkRepository codeChunkRepository;
     private final LlmCallLogRepository llmCallLogRepository;
+    private final LlmCostCalculator llmCostCalculator;
 
     public FileIndexWriter(SourceFileRepository sourceFileRepository,
                             FileSummaryRepository fileSummaryRepository,
                             CodeChunkRepository codeChunkRepository,
-                            LlmCallLogRepository llmCallLogRepository) {
+                            LlmCallLogRepository llmCallLogRepository,
+                            LlmCostCalculator llmCostCalculator) {
         this.sourceFileRepository = sourceFileRepository;
         this.fileSummaryRepository = fileSummaryRepository;
         this.codeChunkRepository = codeChunkRepository;
         this.llmCallLogRepository = llmCallLogRepository;
+        this.llmCostCalculator = llmCostCalculator;
     }
 
     /**
      * Persists the result of processing one new/changed file: upserts the SourceFile
-     * row, replaces its chunks + summary, and logs the LLM call (token counts only;
-     * estimated_cost stays null until Week 4). One short transaction per file (R4/R7).
+     * row, replaces its chunks + summary, and logs the LLM call (token counts plus a
+     * best-effort estimated_cost from {@link LlmCostCalculator}, null for an unpriced
+     * model — Week 4c). One short transaction per file (R4/R7).
      */
     @Transactional
     public void writeFileResult(Repository repository, String path, String contentHash, String language,
@@ -73,9 +79,11 @@ public class FileIndexWriter {
         fileSummaryRepository.save(new FileSummary(
                 sourceFile, summary.summaryText(), summary.outputTokens(), summary.model()));
 
+        BigDecimal estimatedCost = llmCostCalculator.estimate(
+                summary.model(), summary.inputTokens(), summary.outputTokens());
         llmCallLogRepository.save(new LlmCallLog(
                 repository, summary.model(), summary.inputTokens(), summary.outputTokens(),
-                null, "FILE_SUMMARY"));
+                estimatedCost, "FILE_SUMMARY"));
     }
 
     /**
