@@ -11,3 +11,8 @@ spring:
 # (export ANTHROPIC_API_KEY=...) over putting the key here when possible.
 # anthropic:
 #   api-key: sk-ant-...
+
+# Week 3: same story for a REAL (non-mocked) Voyage embedding call. `./gradlew test`
+# never needs this either — embedding calls are mocked in all automated tests.
+# voyage:
+#   api-key: pa-...

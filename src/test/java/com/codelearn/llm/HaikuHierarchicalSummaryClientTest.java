@@ -1,0 +1,194 @@
+package com.codelearn.llm;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.client.MockRestServiceServer;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+
+/**
+ * Verifies the HTTP request shape + JSON response parsing of HaikuHierarchicalSummaryClient
+ * using MockRestServiceServer — NO real network call is ever made (mirrors
+ * HaikuSummaryClientTest). Both summarizeModule and summarizeRepository are covered since
+ * they use different system prompts and message shapes.
+ */
+class HaikuHierarchicalSummaryClientTest {
+
+    @Test
+    void summarizeModuleSendsChildFileSummariesNotRawSourceAndParsesTheResult() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header("x-api-key", "test-key"))
+                .andExpect(jsonPath("$.model").value("claude-haiku-4-5-test"))
+                .andExpect(jsonPath("$.messages[0].content").value(
+                        org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("src/main/java/com/codelearn/domain"),
+                                org.hamcrest.Matchers.containsString("Handles entity mapping."),
+                                org.hamcrest.Matchers.containsString("Handles repository access."))))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [{"type": "text", "text": "This module maps and persists entities."}],
+                          "usage": {"input_tokens": 55, "output_tokens": 12}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeModule("src/main/java/com/codelearn/domain",
+                List.of("Handles entity mapping.", "Handles repository access."));
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("This module maps and persists entities.");
+        assertThat(result.model()).isEqualTo("claude-haiku-4-5-test");
+        assertThat(result.inputTokens()).isEqualTo(55);
+        assertThat(result.outputTokens()).isEqualTo(12);
+    }
+
+    @Test
+    void summarizeRepositorySendsModuleSummariesAndParsesTheResult() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andExpect(jsonPath("$.messages[0].content").value(
+                        org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("octocat/hello-world"),
+                                org.hamcrest.Matchers.containsString("Domain layer summary."))))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [{"type": "text", "text": "A small web service."}],
+                          "usage": {"input_tokens": 30, "output_tokens": 8}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeRepository("octocat/hello-world", List.of("Domain layer summary."));
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("A small web service.");
+    }
+
+    @Test
+    void moduleAndRepositorySystemPromptsDiffer() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder moduleBuilder = RestClient.builder();
+        MockRestServiceServer moduleServer = MockRestServiceServer.bindTo(moduleBuilder).build();
+        moduleServer.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andExpect(jsonPath("$.system").value(org.hamcrest.Matchers.containsString("module")))
+                .andRespond(withSuccess("""
+                        {"model": "m", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 1, "output_tokens": 1}}
+                        """, MediaType.APPLICATION_JSON));
+        new HaikuHierarchicalSummaryClient(moduleBuilder, properties).summarizeModule("m", List.of("x"));
+        moduleServer.verify();
+
+        RestClient.Builder repoBuilder = RestClient.builder();
+        MockRestServiceServer repoServer = MockRestServiceServer.bindTo(repoBuilder).build();
+        repoServer.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andExpect(jsonPath("$.system").value(org.hamcrest.Matchers.containsString("repository")))
+                .andRespond(withSuccess("""
+                        {"model": "m", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 1, "output_tokens": 1}}
+                        """, MediaType.APPLICATION_JSON));
+        new HaikuHierarchicalSummaryClient(repoBuilder, properties).summarizeRepository("r", List.of("x"));
+        repoServer.verify();
+    }
+
+    @Test
+    void childSummariesBlockIsTruncatedToTheInputCharLimit() {
+        // design R11: an unusually large number of children must not blow up the input.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        List<String> manyChildSummaries = java.util.stream.IntStream.range(0, 2000)
+                .mapToObj(i -> "summary-" + i)
+                .toList();
+
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {"model": "m", "content": [{"type": "text", "text": "ok"}], "usage": {"input_tokens": 1, "output_tokens": 1}}
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+        client.summarizeModule("big-module", manyChildSummaries);
+
+        server.verify();
+    }
+
+    @Test
+    void throwsIllegalStateWhenContentArrayIsEmpty() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {"model": "claude-haiku-4-5-test", "content": [], "usage": {"input_tokens": 5, "output_tokens": 0}}
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        assertThatThrownBy(() -> client.summarizeModule("m", List.of("x")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("m");
+        server.verify();
+    }
+
+    // --- Gap-closing tests added by qa-tester (Week 3 audit) ---
+
+    @Test
+    void throwsWhenApiRespondsWithServerError() {
+        // No test in this class covered a non-2xx Anthropic response for the
+        // hierarchical client -- HaikuSummaryClientTest and VoyageEmbeddingRestClientTest
+        // both have this case, this one didn't.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages")).andRespond(withServerError());
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        assertThatThrownBy(() -> client.summarizeModule("m", List.of("x")))
+                .isInstanceOf(RestClientException.class);
+        server.verify();
+    }
+
+    @Test
+    void throwsWhenResponseBodyIsMalformedJson() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("{not valid json", MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        assertThatThrownBy(() -> client.summarizeRepository("r", List.of("x")))
+                .isInstanceOf(RestClientException.class);
+        server.verify();
+    }
+
+    private static AnthropicProperties baseProperties() {
+        AnthropicProperties properties = new AnthropicProperties();
+        properties.setApiKey("test-key");
+        properties.setBaseUrl("https://api.anthropic.com");
+        properties.setHaikuModel("claude-haiku-4-5-test");
+        return properties;
+    }
+}

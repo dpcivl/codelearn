@@ -15,9 +15,11 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 /**
- * Minimal RAG unit: a chunk of source text plus (from Week 3) its embedding.
- * The embedding column is vector(1024); mapped natively via hibernate-vector as a
- * float[]. It is nullable in Week 1 — embeddings are generated in Week 3.
+ * Minimal RAG unit: a chunk of source text plus its embedding.
+ * The embedding column is vector(EMBEDDING_DIM); mapped natively via hibernate-vector as
+ * a float[]. It stays nullable — new chunks are inserted with a null embedding (Week 2's
+ * chunking step) and filled in by Week 3's separate embedding backfill pass, which also
+ * heals any pre-existing null-embedding rows on the next reindex.
  */
 @Entity
 @Table(name = "code_chunk")
@@ -39,7 +41,7 @@ public class CodeChunk {
 
     @JdbcTypeCode(SqlTypes.VECTOR)
     @Array(length = EMBEDDING_DIM)
-    @Column(columnDefinition = "vector(1024)")
+    @Column(columnDefinition = "vector(" + EMBEDDING_DIM + ")")
     private float[] embedding;
 
     @Column(name = "symbol_name")

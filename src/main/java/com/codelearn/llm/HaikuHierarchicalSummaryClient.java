@@ -1,0 +1,126 @@
+package com.codelearn.llm;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import java.util.List;
+import java.util.Map;
+import org.springframework.http.MediaType;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+
+/**
+ * Calls the Claude API's /v1/messages endpoint with a Haiku model to produce module- and
+ * repository-level summaries from their children's summaries (never raw source — design
+ * §2.e). Deliberately does not share a low-level client with {@link HaikuSummaryClient}:
+ * the HTTP plumbing (request/response shape) is nearly identical, causing a small amount
+ * of duplication, but with only two call sites in the project extracting a shared
+ * low-level client now would be premature (design §2.e "rule of three") — revisit if a
+ * third caller appears.
+ */
+@Component
+public class HaikuHierarchicalSummaryClient implements HierarchicalSummaryClient {
+
+    /**
+     * Input-size cap on the joined child-summaries block (design R11), same order of
+     * magnitude as {@code IndexingService.SUMMARY_INPUT_CHAR_LIMIT}. Child summaries are
+     * themselves already Haiku-generated (a few hundred tokens each at most), so this is
+     * insurance against a module/repo with an unusually large number of children rather
+     * than the primary cost defense (that is the hierarchy itself: never re-feeding raw
+     * source, per CLAUDE.md §4).
+     */
+    static final int HIERARCHICAL_INPUT_CHAR_LIMIT = 6000;
+
+    private static final String MODULE_SYSTEM_PROMPT = """
+            You read a list of short summaries of the files inside one module (a source \
+            code directory) and write a concise technical summary of the module's overall \
+            role, in 2-4 sentences. Describe what the module is responsible for, not \
+            implementation detail. Do not include markdown formatting.""";
+
+    private static final String REPOSITORY_SYSTEM_PROMPT = """
+            You read a list of short summaries of the modules inside one code repository \
+            and write a concise technical summary of the repository's overall purpose and \
+            structure, in 3-5 sentences. Do not include markdown formatting.""";
+
+    private final RestClient restClient;
+    private final AnthropicProperties properties;
+
+    /**
+     * Connect/read timeouts are applied upstream by {@link AnthropicRestClientCustomizer}
+     * (this client talks to the same Anthropic API as {@link HaikuSummaryClient}, so it
+     * reuses that customizer/properties rather than needing its own) — see that class's
+     * Javadoc for why this constructor deliberately does not call
+     * {@code .requestFactory(...)} itself.
+     */
+    public HaikuHierarchicalSummaryClient(RestClient.Builder restClientBuilder, AnthropicProperties properties) {
+        this.properties = properties;
+        this.restClient = restClientBuilder
+                .baseUrl(properties.getBaseUrl())
+                .defaultHeader("x-api-key", properties.getApiKey())
+                .defaultHeader("anthropic-version", "2023-06-01")
+                .build();
+    }
+
+    @Override
+    public SummaryResult summarizeModule(String modulePath, List<String> childSummaries) {
+        String label = modulePath.isEmpty() ? "(repository root)" : modulePath;
+        String userMessage = "Module path: " + label + "\n\n"
+                + "File summaries:\n" + buildChildSummariesBlock(childSummaries);
+        return call(MODULE_SYSTEM_PROMPT, userMessage, label);
+    }
+
+    @Override
+    public SummaryResult summarizeRepository(String repositoryIdentifier, List<String> moduleSummaries) {
+        String userMessage = "Repository: " + repositoryIdentifier + "\n\n"
+                + "Module summaries:\n" + buildChildSummariesBlock(moduleSummaries);
+        return call(REPOSITORY_SYSTEM_PROMPT, userMessage, repositoryIdentifier);
+    }
+
+    private SummaryResult call(String systemPrompt, String userMessage, String contextLabel) {
+        Map<String, Object> requestBody = Map.of(
+                "model", properties.getHaikuModel(),
+                "max_tokens", properties.getMaxTokens(),
+                "temperature", properties.getTemperature(),
+                "system", systemPrompt,
+                "messages", List.of(Map.of("role", "user", "content", userMessage)));
+
+        AnthropicMessageResponse response = restClient.post()
+                .uri("/v1/messages")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(requestBody)
+                .retrieve()
+                .body(AnthropicMessageResponse.class);
+
+        if (response == null || response.content() == null || response.content().isEmpty()) {
+            throw new IllegalStateException("Anthropic API returned no content for: " + contextLabel);
+        }
+        String summaryText = response.content().get(0).text().strip();
+        Integer inputTokens = response.usage() != null ? response.usage().inputTokens() : null;
+        Integer outputTokens = response.usage() != null ? response.usage().outputTokens() : null;
+        return new SummaryResult(summaryText, response.model(), inputTokens, outputTokens);
+    }
+
+    private static String buildChildSummariesBlock(List<String> summaries) {
+        StringBuilder builder = new StringBuilder();
+        for (String summary : summaries) {
+            builder.append("- ").append(summary).append('\n');
+        }
+        String joined = builder.toString();
+        return joined.length() > HIERARCHICAL_INPUT_CHAR_LIMIT
+                ? joined.substring(0, HIERARCHICAL_INPUT_CHAR_LIMIT)
+                : joined;
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record AnthropicMessageResponse(String model, List<ContentBlock> content, Usage usage) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record ContentBlock(String type, String text) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    private record Usage(
+            @JsonProperty("input_tokens") Integer inputTokens,
+            @JsonProperty("output_tokens") Integer outputTokens) {
+    }
+}
