@@ -1,5 +1,6 @@
 /**
  * Indexing pipeline (file collection, parsing, chunking, hierarchical summaries).
- * Placeholder in Week 1 — implemented from Week 2 onward.
+ * File collection, language detection, and chunking landed in Week 2; hierarchical
+ * (module/repo-level) summaries are Week 3.
  */
 package com.codelearn.indexing;

@@ -1,7 +1,13 @@
 # Copy to `application-local.yml` (gitignored) and fill in real local credentials.
 # Activate with: SPRING_PROFILES_ACTIVE=local
-# In Week 1 the only secret is the local DB password — no LLM keys yet.
 spring:
   datasource:
     username: codelearn
     password: change-me-locally
+
+# Week 2: only needed to run a REAL (non-mocked) Haiku call manually — e.g. via a
+# scratch test or a small driver you run yourself. `./gradlew test` never needs this;
+# LLM calls are mocked in all automated tests. Prefer the plain env var
+# (export ANTHROPIC_API_KEY=...) over putting the key here when possible.
+# anthropic:
+#   api-key: sk-ant-...

@@ -38,3 +38,17 @@ management:
   endpoint:
     health:
       show-details: never
+
+# Claude API (Week 2's first LLM call: Haiku file summarization).
+# api-key is NEVER a literal here — only the ANTHROPIC_API_KEY env var, or
+# application-local.yml (gitignored) for local dev. Model id is a setting, not a
+# secret, so it is safe to default here; verify against Anthropic's docs before
+# relying on it for real (non-mocked) calls.
+anthropic:
+  api-key: ${ANTHROPIC_API_KEY:}
+  base-url: ${ANTHROPIC_BASE_URL:https://api.anthropic.com}
+  haiku-model: ${ANTHROPIC_HAIKU_MODEL:claude-haiku-4-5-20251001}
+  max-tokens: 300
+  temperature: 0.2
+  connect-timeout-seconds: 5
+  read-timeout-seconds: 30
