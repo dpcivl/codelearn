@@ -23,6 +23,7 @@ import com.codelearn.indexing.LocalPathSource;
 import com.codelearn.indexing.RepositorySource;
 import com.codelearn.llm.EmbeddingBatchResult;
 import com.codelearn.llm.HierarchicalSummaryClient;
+import com.codelearn.llm.LlmCostCalculator;
 import com.codelearn.llm.SummarizationClient;
 import com.codelearn.llm.SummaryResult;
 import com.codelearn.llm.VoyageEmbeddingClient;
@@ -82,6 +83,9 @@ class IndexingServiceTest {
 
     @Autowired
     private ModuleSummaryRepository moduleSummaryRepository;
+
+    @Autowired
+    private LlmCostCalculator llmCostCalculator;
 
     @MockBean
     private SummarizationClient summarizationClient;
@@ -383,8 +387,63 @@ class IndexingServiceTest {
         assertThat(logEntry.getModel()).isEqualTo("haiku-test-model");
         assertThat(logEntry.getInputTokens()).isEqualTo(777);
         assertThat(logEntry.getOutputTokens()).isEqualTo(88);
-        assertThat(logEntry.getEstimatedCost()).isNull(); // deferred to W4 by design
+        // "haiku-test-model" has no llm.pricing.models entry (it is a fake test-only
+        // model string, not one of the real configured model ids) -- LlmCostCalculator's
+        // graceful "unknown model" path is what yields null here (Week 4c), not an
+        // unwired feature. See estimatedCostIsPopulatedForFileSummaryEmbeddingModuleAnd
+        // RepoSummaryWhenTheModelIsKnownToPricing below for the non-null/correct case.
+        assertThat(logEntry.getEstimatedCost()).isNull();
         assertThat(logEntry.getPurpose()).isEqualTo("FILE_SUMMARY");
+    }
+
+    @Test
+    void estimatedCostIsPopulatedForFileSummaryEmbeddingModuleAndRepoSummaryWhenTheModelIsKnownToPricing(
+            @TempDir Path repoDir) throws Exception {
+        // Re-stub all four external calls with the REAL default model ids (application
+        // .yml's anthropic.haiku-model / voyage.model defaults, which llm.pricing.models
+        // is keyed on) instead of stubExternalCalls()'s fake "-test" suffixed strings, so
+        // LlmCostCalculator finds a pricing entry for every one of the four purposes this
+        // run writes (design doc week4-generation-async.md §2.f, Week 4c).
+        when(summarizationClient.summarizeFile(anyString(), any(), anyString()))
+                .thenReturn(new SummaryResult("a short summary", "claude-haiku-4-5-20251001", 100_000, 20_000));
+        when(voyageEmbeddingClient.embed(anyList())).thenAnswer(invocation -> {
+            List<String> texts = invocation.getArgument(0);
+            List<float[]> vectors = texts.stream().map(t -> new float[CodeChunk.EMBEDDING_DIM]).toList();
+            return new EmbeddingBatchResult(vectors, "voyage-code-3", 50_000);
+        });
+        when(hierarchicalSummaryClient.summarizeModule(anyString(), anyList()))
+                .thenReturn(new SummaryResult("a module summary", "claude-haiku-4-5-20251001", 20_000, 4_000));
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenReturn(new SummaryResult("a repository summary", "claude-haiku-4-5-20251001", 30_000, 6_000));
+        Files.writeString(repoDir.resolve("One.java"), "public class One {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        List<LlmCallLog> logs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .toList();
+
+        LlmCallLog fileSummaryLog = logs.stream().filter(l -> "FILE_SUMMARY".equals(l.getPurpose())).findFirst().orElseThrow();
+        assertThat(fileSummaryLog.getEstimatedCost())
+                .isNotNull()
+                .isEqualTo(llmCostCalculator.estimate("claude-haiku-4-5-20251001", 100_000, 20_000));
+
+        LlmCallLog embeddingLog = logs.stream().filter(l -> "EMBEDDING".equals(l.getPurpose())).findFirst().orElseThrow();
+        assertThat(embeddingLog.getEstimatedCost())
+                .isNotNull()
+                .isEqualTo(llmCostCalculator.estimate("voyage-code-3", 50_000, null));
+
+        LlmCallLog moduleLog = logs.stream().filter(l -> "MODULE_SUMMARY".equals(l.getPurpose())).findFirst().orElseThrow();
+        assertThat(moduleLog.getEstimatedCost())
+                .isNotNull()
+                .isEqualTo(llmCostCalculator.estimate("claude-haiku-4-5-20251001", 20_000, 4_000));
+
+        LlmCallLog repoLog = logs.stream().filter(l -> "REPO_SUMMARY".equals(l.getPurpose())).findFirst().orElseThrow();
+        assertThat(repoLog.getEstimatedCost())
+                .isNotNull()
+                .isEqualTo(llmCostCalculator.estimate("claude-haiku-4-5-20251001", 30_000, 6_000));
     }
 
     @Test

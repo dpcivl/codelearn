@@ -32,10 +32,17 @@ public interface CodeChunkRepository extends JpaRepository<CodeChunk, Long> {
      * Hibernate resolve the {@code :queryEmbedding} parameter's SQL type from
      * {@code c.embedding}'s own mapping, which is the safe/documented way to bind a raw
      * {@code float[]} to a {@code vector} column parameter.
+     *
+     * <p>{@code JOIN FETCH c.sourceFile} (added in Week 4b for {@code GenerationService},
+     * which needs each result's {@code sourceFile.path} to compute the RAG-relevant
+     * module set) eagerly loads the association in this same query — same N+1-avoidance
+     * rationale as {@link #findBySourceFileRepositoryIdAndEmbeddingIsNull}. Safe with
+     * {@code LIMIT} because {@code sourceFile} is a single-valued (@ManyToOne)
+     * association, not a collection — no row-duplication/pagination hazard.
      */
     @Query("""
-            SELECT c FROM CodeChunk c
-            WHERE c.sourceFile.repository.id = :repositoryId AND c.embedding IS NOT NULL
+            SELECT c FROM CodeChunk c JOIN FETCH c.sourceFile sf
+            WHERE sf.repository.id = :repositoryId AND c.embedding IS NOT NULL
             ORDER BY cosine_distance(c.embedding, :queryEmbedding)
             LIMIT :topK
             """)

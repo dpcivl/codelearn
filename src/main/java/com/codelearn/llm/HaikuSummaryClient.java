@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -31,16 +32,18 @@ public class HaikuSummaryClient implements SummarizationClient {
     private final AnthropicProperties properties;
 
     /**
-     * Connect/read timeouts (a basic hang-prevention safeguard, not a retry policy — see
-     * {@link AnthropicRestClientCustomizer}) are applied to {@code restClientBuilder}
-     * upstream, by Spring's {@code RestClientAutoConfiguration} invoking that
-     * {@link org.springframework.boot.web.client.RestClientCustomizer} bean before this
-     * builder is injected here. This constructor deliberately does not call
-     * {@code .requestFactory(...)} itself, so that tests which build a
-     * {@code RestClient.Builder} by hand (outside the Spring context) and bind
-     * {@code MockRestServiceServer} to it are unaffected.
+     * Connect/read timeouts (a basic hang-prevention safeguard, not a retry policy) are
+     * applied to {@code restClientBuilder} upstream, by {@link LlmRestClientConfig}'s
+     * {@code anthropicRestClientBuilder} bean — hence the {@code @Qualifier} here, so this
+     * client is wired to the Anthropic-scoped builder and never accidentally picks up
+     * another vendor's timeout (see that class's Javadoc for the full "why" and the bug it
+     * replaces). This constructor deliberately does not call {@code .requestFactory(...)}
+     * itself, so that tests which build a {@code RestClient.Builder} by hand (outside the
+     * Spring context) and bind {@code MockRestServiceServer} to it are unaffected.
      */
-    public HaikuSummaryClient(RestClient.Builder restClientBuilder, AnthropicProperties properties) {
+    public HaikuSummaryClient(
+            @Qualifier(LlmRestClientConfig.ANTHROPIC_REST_CLIENT_BUILDER) RestClient.Builder restClientBuilder,
+            AnthropicProperties properties) {
         this.properties = properties;
         this.restClient = restClientBuilder
                 .baseUrl(properties.getBaseUrl())

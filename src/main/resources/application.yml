@@ -9,6 +9,15 @@ spring:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:codelearn}
     username: ${DB_USER:codelearn}
     password: ${DB_PASSWORD:codelearn}
+    hikari:
+      # Raised from Boot's default of 10 (deferred from Week 1 R4) now that Week 4
+      # introduces the project's first real concurrency: a bounded async indexing thread
+      # pool (codelearn.indexing.async.max-pool-size, below) plus Tomcat request threads
+      # serving polling/generation requests. Still a conservative, unmeasured headroom
+      # value (design doc week4-generation-async.md §2.c/R3), not a load-tested number —
+      # R9 (no DB transaction held across a network call) is what keeps actual connection
+      # usage well below "one connection per concurrent job".
+      maximum-pool-size: 20
 
   jpa:
     hibernate:
@@ -52,6 +61,16 @@ anthropic:
   temperature: 0.2
   connect-timeout-seconds: 5
   read-timeout-seconds: 30
+  # Week 4b: Sonnet generation model (project's third LLM vendor call site, most
+  # expensive of the three, called exactly once per generation request). Read timeout is
+  # deliberately more generous than the Haiku one above (design doc
+  # week4-generation-async.md §2.a/§0) — a generation call carries a larger prompt and
+  # larger max-tokens than a single file summary.
+  sonnet-model: ${ANTHROPIC_SONNET_MODEL:claude-sonnet-5}
+  sonnet-max-tokens: 2000
+  sonnet-temperature: 0.3
+  sonnet-connect-timeout-seconds: 5
+  sonnet-read-timeout-seconds: 90
 
 # Voyage embeddings (Week 3's second external LLM call): voyage-code-3, code-specialized.
 # api-key is NEVER a literal here — only the VOYAGE_API_KEY env var, or
@@ -66,3 +85,47 @@ voyage:
   output-dimension: 1024
   connect-timeout-seconds: 5
   read-timeout-seconds: 30
+
+# Week 4: bounded thread pool backing the async indexing trigger (REST POST /repositories
+# dispatches onto this pool instead of blocking the HTTP request thread for the whole
+# indexing run). Deliberately small/unmeasured defaults — see IndexingAsyncProperties'
+# Javadoc for the full rationale (design doc week4-generation-async.md §2.c).
+codelearn:
+  indexing:
+    async:
+      core-pool-size: 2
+      max-pool-size: 3
+      queue-capacity: 10
+  # Week 4b: RAG retrieval width for the generation flow (design doc
+  # week4-generation-async.md §2.b) — how many nearest code_chunk rows go into the Sonnet
+  # prompt per generation request. Small/unmeasured starting value (design R2 cost
+  # defense), tune after real-repo generation quality is observed.
+  generation:
+    top-k: 8
+
+# Week 4c: per-model USD pricing used by LlmCostCalculator to populate
+# llm_call_log.estimated_cost (design doc week4-generation-async.md §2.f). Keyed by the
+# EXACT model id string a call site reports (see anthropic.haiku-model/sonnet-model,
+# voyage.model above) — a mismatch (typo, unpriced new model, or a test's fake model
+# string) is treated as "unknown model" and yields a null estimated_cost, never a
+# fabricated number (LlmCostCalculator's contract).
+#
+# *** [실비용 신뢰 전] 가격표 최신화 확인 *** — these are list-price snapshots taken at
+# implementation time, not a live feed. Prices drift; verify against Anthropic's/Voyage's
+# current public pricing pages before trusting estimated_cost for a real spend decision
+# (same "verify before trust" footnote as the model-id defaults above). Tracked in
+# docs/backlog.md.
+llm:
+  pricing:
+    models:
+      claude-haiku-4-5-20251001:
+        input-per-million-tokens: 1.00
+        output-per-million-tokens: 5.00
+      claude-sonnet-5:
+        input-per-million-tokens: 3.00
+        output-per-million-tokens: 15.00
+      voyage-code-3:
+        input-per-million-tokens: 0.18
+        # Embedding calls never report output tokens (VoyageEmbeddingClient/
+        # EmbeddingIndexWriter/MaterialWriter all pass outputTokens=null), so this is left
+        # unset — LlmCostCalculator treats a null output price as zero contribution.

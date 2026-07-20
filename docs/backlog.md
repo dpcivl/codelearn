@@ -12,7 +12,7 @@
 
 - ~~**[W2 시작 전] 엔티티 타임스탬프 자동화**~~ — **W2에서 해소.** `Repository`/`SourceFile`에 `@CreationTimestamp`/`@UpdateTimestamp` 적용, `insertable=false, updatable=false` 제거(`docs/design/week2-indexing.md` §2.f). *(리뷰 보통 #1)*
 - **[W3] 임베딩 차원 단일 출처화** — `vector(1024)`가 yml placeholder·마이그레이션·`CodeChunk` 리터럴 3곳에 중복. `ddl-auto: validate`가 드리프트를 잡지만, W3에서 차원 바꿀 때 한 곳만 고치도록 정리. *(리뷰 보통 #2)*
-- **[W4 첫 쓰기 전] `learning_material.source_chunk_ids`(`bigint[]`) 왕복 스모크 테스트** — 현재 커버리지 0(반면 `code_chunk.embedding`은 왕복 검증됨). W4가 이 테이블에 쓰기 시작하기 전에 테스트 추가. *(리뷰 보통 #3)*
+- ~~**[W4 첫 쓰기 전] `learning_material.source_chunk_ids`(`bigint[]`) 왕복 스모크 테스트**~~ — **W4b에서 해소.** `LearningMaterialRepositoryTest`(Testcontainers)가 `long[] sourceChunkIds`의 `bigint[]` 왕복(값 포함/빈 배열 모두), `findByIdAndRepositoryId`/`findByRepositoryIdOrderByCreatedAtDesc` 스코핑을 검증. *(리뷰 보통 #3)*
 
 ## Week 2에서 나온 후속(비차단)
 
@@ -24,6 +24,22 @@
 - **[미약]** `Chunker`가 목표 크기를 크게 초과하는 단일 심볼(초대형 함수/클래스)을 더 쪼개지 않음(파일 크기 상한 1MB가 최종 방어선). truncate가 UTF-16 char 인덱스 기준이라 이론상 서로게이트 페어 경계에서 잘릴 수 있음. `LlmCallLog` 클래스 Javadoc이 "W4에서 연결"이라 되어 있으나 실제로는 W2부터 씀(문서 드리프트). `GitCloneSource.identifierFor`가 슬래시/콜론 없는 URL을 받으면 `owner/repo` 대신 원본 문자열을 그대로 반환(엣지케이스). (리뷰 미약 발견 전체, `docs/reviews/week2-indexing.md`)
 - **[W4 비용]** 공백 요약을 파일 단위 실패로 던질 때, 이미 성공해 토큰을 소비한 그 Haiku 호출이 `llm_call_log`에 기록되지 않음(insert가 `writeFileResult` 안에 있어 도달 못 함). 희귀 엣지지만 W4 비용 추적 시 이 사각 인지. (재검토 미약)
 - **[미약]** `AnthropicRestClientCustomizerTest`가 `requestFactory` 호출만 검증하고 실제 타임아웃 값 반영은 미검증. 또 커스터마이저가 컨텍스트의 모든 `RestClient.Builder`에 적용됨(현재 소비자 1개라 무해, 2번째 비-Anthropic 소비자 생기면 스코프 축소 필요). (재검토 미약)
+
+## Week 4c에서 나온 후속(비차단)
+
+- **[실비용 신뢰 전] 가격표 최신화 확인** — `application.yml`의 `llm.pricing.models.*`(Haiku/Sonnet/Voyage 입출력 단가)는 구현 시점 스냅샷 리터럴이지 실시간 피드가 아니다. Anthropic/Voyage 공개 가격표는 바뀌므로, `estimated_cost`를 실제 지출 판단에 쓰기 전 반드시 최신 가격으로 재확인할 것(Haiku 모델 id에 붙인 것과 동일한 "verify before trust" 각주 — `AnthropicProperties`/`LlmPricingProperties` Javadoc 참고).
+- **[정리]** `SonnetGenerationClient`의 응답 `usage`에 `cache_control` 사용 시 Anthropic이 함께 내려줄 수 있는 `cache_creation_input_tokens`/`cache_read_input_tokens`는 현재 파싱하지 않고 `@JsonIgnoreProperties(ignoreUnknown = true)`로 무시한다(파싱 자체는 안전, 크래시 없음). `llm_call_log`에 이를 담을 별도 컬럼이 없고, Anthropic의 캐시 쓰기/읽기 단가는 일반 입력 단가와 다른 계층 구조라 `LlmCostCalculator`의 단순 input/output 단가 모델로는 정확히 반영 불가 — 캐시가 실제로 히트하는 요청의 `estimated_cost`는 근사치(실제보다 약간 과다 추정 가능)임을 인지. 필요해지면 스키마 확장(`llm_call_log`에 캐시 토큰 컬럼 추가) 후 재검토.
+- **[미약]** `GenerationService.buildCacheableContext`가 매번 `"Repository summary:\n"` 접두사 + `repository.getRepoSummaryText()`(또는 미생성 플레이스홀더)를 조합하므로, 레포가 아직 레포 요약이 없는 상태(`repo_summary_text IS NULL`)에서 생성 요청이 오면 캐시 블록이 매번 동일한 짧은 플레이스홀더 문자열이 된다 — 무해하지만(캐시 히트해도 절감 미미) 낭비되는 캐시 쓰기 프리미엄 1회는 발생. 실사용 관찰 후 필요하면 "레포 요약이 없으면 캐시 블록 자체를 생략" 최적화 검토(design §2.e "조건부 캐싱 로직 추가는 오히려 오버엔지니어링" 판단과 동일한 톤으로, 지금은 만들지 않음).
+
+## Week 4a에서 나온 후속(비차단)
+
+- **[정리]** `IndexingAsyncConfig`의 스레드풀이 포화(core+max+queue 전부 참, 기본 2/3/10 → 동시 13개 트리거)되면 `AsyncIndexingRunner.runAsync(...)` 디스패치 자체가 `TaskRejectedException`을 던진다(`web.ApiExceptionHandler`가 503으로 매핑). 그런데 이 시점엔 `IndexingReservationWriter.reserve(...)`가 이미 커밋한 `status=INDEXING`이 되돌려지지 않으므로, 그 레포는 재시도 전까지 영구히 INDEXING으로 멈춘 것처럼 보인다(실제로는 아무 작업도 돌고 있지 않음). v0 단일 사용자 규모(동시 13개 트리거가 필요)에서는 발생 가능성이 낮다고 보고 지금은 되돌리기 로직을 추가하지 않음(design week4-generation-async.md §2.c 스레드풀 크기는 "실측 없는 보수적 여유값"이라는 전제 그대로) — 실사용 중 관찰되면 `IndexingTriggerService`가 `TaskRejectedException`을 잡아 예약을 원래 상태로 되돌리는 보정 추가 검토.
+- ~~**[정리]** `IndexingReservationWriter.reserve(...)`의 TOCTOU 잔여 경쟁(design R4에서 이미 accept)이 실제로 존재함을 구현 중 재확인: 신규 identifier에 대한 동시 요청 2건은 `repository.identifier` UNIQUE 제약 위반(`DataIntegrityViolationException`)으로 나타날 수 있고, 이는 `DuplicateIndexingException`(409)이 아니라 500으로 노출된다.~~ — **W4 리뷰 후 해소.** 경쟁 자체(TOCTOU)는 design R4대로 여전히 accept(락 미도입, 의도적)이지만, 500으로 새던 부분은 고쳤다: `IndexingTriggerService.startIndexing`이 `reservationWriter.reserve(...)` 호출을 감싸 `DataIntegrityViolationException`을 `DuplicateIndexingException`(409)으로 번역한다 — `reserve()` 자신의 `@Transactional` 경계 *밖*, 별도 빈으로 분리된 호출부에서 잡아야 하는 이유는 두 클래스 Javadoc 참고. `IndexingTriggerServiceIntegrationTest`의 신규 2-스레드 `CyclicBarrier` 레이스 테스트로 확정 검증. **잔여로 열려 있는 건 스레드풀 포화 시 INDEXING 고착뿐**(바로 위 항목, 별개 문제 — 되돌리기 로직 미도입 그대로).
+
+## Week 4 리뷰에서 나온 후속(비차단) — `docs/reviews/week4-generation-async.md`
+
+- **[W5 배포 전 필수] `sourceType=LOCAL` 소스 경로 무검증** — `RepositoryController.create`는 `sourceType=GIT`일 때만 `RequestValidation.requireAllowedGitUrl(location)`(스킴 화이트리스트, `file://` 차단)을 거치고, `LOCAL`일 때는 `Path.of(location)`으로 아무 검증 없이 `LocalPathSource`를 생성한다 — 서버 프로세스가 읽을 수 있는 모든 로컬 경로(`/etc/passwd`, `~/.ssh/`, `.env` 등)가 그대로 "레포"로 인덱싱 대상이 될 수 있다. v0 "단일 신뢰 사용자, 인증 없음" 전제로는 무해하지만, Week 5가 이 REST API를 도메인/HTTPS로 VPS에 배포하면(design week4-generation-async.md §1.2 표, Phase 1 이전엔 인증 없음) 인증되지 않은 임의 파일 읽기 프리미티브가 된다. GIT 경로만 `file://`를 막아 같은 위협에 비대칭 방어 중. **W5 설계 단계에서 반드시 결정할 것: LOCAL 경로 화이트리스트(허용 베이스 디렉토리 제한) / "공개" 모드에서 LOCAL 비활성화 / 인증 선행 중 하나를 배포 전에 정할 것.** (리뷰 보통 #1, §1.13)
+- **[미약, 3건 묶음]** (1) `LearningMaterialRepository.findByRepositoryIdOrderByCreatedAtDesc`가 목록 조회 시 대용량 `content` TEXT 컬럼까지 전부 SELECT한 뒤 `MaterialController.toSummaryResponse`가 DTO 매핑 단계에서만 버림(HTTP 페이로드는 절약되지만 DB 왕복은 비절약) — v0 규모 무해, 자료 개수가 늘면 Spring Data 프로젝션/명시적 `@Query` SELECT로 전환 검토. (2) `AnthropicProperties.sonnetModel` 기본값 `claude-sonnet-5`가 실존 모델 id인지 미검증(실호출 전 확인 필요, 이미 각주로 문서화됨). (3) `SonnetGenerationClient` 응답의 `cache_creation_input_tokens`/`cache_read_input_tokens`를 비용 계산에 반영하지 않아 캐시 히트 요청의 `estimated_cost`가 근사치(과다 추정 가능) — Week 4c 절에 이미 스키마 확장안까지 기록됨, 중복 상세는 생략. 상세는 `docs/reviews/week4-generation-async.md` §3 미약 참조.
 
 ## Week 3에서 나온 후속(비차단)
 

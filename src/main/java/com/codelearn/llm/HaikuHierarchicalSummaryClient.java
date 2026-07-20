@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -45,13 +46,15 @@ public class HaikuHierarchicalSummaryClient implements HierarchicalSummaryClient
     private final AnthropicProperties properties;
 
     /**
-     * Connect/read timeouts are applied upstream by {@link AnthropicRestClientCustomizer}
-     * (this client talks to the same Anthropic API as {@link HaikuSummaryClient}, so it
-     * reuses that customizer/properties rather than needing its own) — see that class's
-     * Javadoc for why this constructor deliberately does not call
-     * {@code .requestFactory(...)} itself.
+     * Connect/read timeouts are applied upstream by {@link LlmRestClientConfig}'s
+     * {@code anthropicRestClientBuilder} bean (this client talks to the same Anthropic API
+     * as {@link HaikuSummaryClient}, so it reuses that qualified builder/properties rather
+     * than needing its own) — see that class's Javadoc for why this constructor
+     * deliberately does not call {@code .requestFactory(...)} itself.
      */
-    public HaikuHierarchicalSummaryClient(RestClient.Builder restClientBuilder, AnthropicProperties properties) {
+    public HaikuHierarchicalSummaryClient(
+            @Qualifier(LlmRestClientConfig.ANTHROPIC_REST_CLIENT_BUILDER) RestClient.Builder restClientBuilder,
+            AnthropicProperties properties) {
         this.properties = properties;
         this.restClient = restClientBuilder
                 .baseUrl(properties.getBaseUrl())

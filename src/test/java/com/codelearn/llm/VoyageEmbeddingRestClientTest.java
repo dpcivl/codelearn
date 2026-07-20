@@ -95,6 +95,58 @@ class VoyageEmbeddingRestClientTest {
         server.verify();
     }
 
+    // --- Week 4b: query embedding (design §2.b-1/R7) ---
+
+    @Test
+    void embedQuerySendsInputTypeQueryNotDocumentAndParsesSingleEmbedding() {
+        // R7: query embeddings (generation) and document embeddings (indexing) must use
+        // distinct Voyage input_type values -- this pins the request-body difference
+        // down so a future regression that accidentally reuses embed()'s "document" for
+        // embedQuery() would fail this test.
+        VoyageProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+
+        server.expect(requestTo("https://api.voyageai.com/v1/embeddings"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.input_type").value("query"))
+                .andExpect(jsonPath("$.input[0]").value("how does auth work"))
+                .andExpect(jsonPath("$.output_dimension").value(1024))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "voyage-code-3",
+                          "data": [{"embedding": [0.5, 0.6], "index": 0}],
+                          "usage": {"total_tokens": 7}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        VoyageEmbeddingRestClient client = new VoyageEmbeddingRestClient(builder, properties);
+
+        QueryEmbeddingResult result = client.embedQuery("how does auth work");
+
+        server.verify();
+        assertThat(result.embedding()).containsExactly(0.5f, 0.6f);
+        assertThat(result.model()).isEqualTo("voyage-code-3");
+        assertThat(result.inputTokens()).isEqualTo(7);
+    }
+
+    @Test
+    void embedQueryThrowsWhenResponseHasNoData() {
+        VoyageProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.voyageai.com/v1/embeddings"))
+                .andRespond(withSuccess("""
+                        {"model": "voyage-code-3", "data": [], "usage": {"total_tokens": 0}}
+                        """, MediaType.APPLICATION_JSON));
+
+        VoyageEmbeddingRestClient client = new VoyageEmbeddingRestClient(builder, properties);
+
+        assertThatThrownBy(() -> client.embedQuery("a query"))
+                .isInstanceOf(IllegalStateException.class);
+        server.verify();
+    }
+
     // --- Gap-closing tests added by qa-tester (Week 3 audit) ---
 
     @Test
