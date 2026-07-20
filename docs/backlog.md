@@ -54,3 +54,8 @@
 - **[미약]** `LocalPathSource`가 `RequestValidation.requireWithinAllowedBaseDirectory`의 `toRealPath()` 해석 결과가 아니라 원본(심볼릭 링크일 수 있는) `Path`를 그대로 보관 — 검증 시점(요청 처리)과 `FileCollector`가 실제로 그 경로를 읽는 시점(비동기 인덱싱, 수 초~수십 초 뒤) 사이에 그 심볼릭 링크의 대상이 바뀌면 이론상 TOCTOU 우회가 가능하다. 다만 이 시나리오는 "서버 파일시스템에 심볼릭 링크를 조작할 수 있는 로컬 공격자"를 전제하므로(그런 공격자는 이미 서버 셸 접근이 있는 것과 마찬가지) v0 단일 신뢰 사용자 위협 모델 밖. 멀티유저(Phase 1)로 갈 때 재검토. (리뷰 미약 #1)
 - **[미약]** GHCR 패키지가 "private"임을 워크플로우 자체는 보장하지 않고, GitHub의 기본 동작(private 리포에서 `GITHUB_TOKEN`으로 최초 publish 시 기본 private)에 의존 — 리뷰 시점엔 리포가 실제로 private임을 직접 확인했으나(안전), 워크플로우 파일이 가시성을 명시적으로 강제하지는 않는다. `docs/deployment.md`에 최초 publish 후 패키지 가시성을 직접 확인하는 절차를 한 줄 추가함(§0). (리뷰 미약 #2)
 - **[미약]** `Dockerfile` 런타임(JRE) 스테이지에 `apt-get install curl`이 들어가 "최소 이미지" 취지를 부분적으로 완화 — 설계 §2.b가 이미 이 트레이드오프를 열어두고 curl 쪽을 명시적으로 채택한 사항이라 재작업 대상 아님, 기록만. (리뷰 미약 #3)
+
+## Week 5 첫 실제 검증에서 나온 후속(비차단) — `docs/debugging/2026-07-21-first-real-validation.md`
+
+- **[W6]** Voyage/Anthropic API 호출의 429(레이트리밋)/5xx에 대한 재시도/백오프가 아직 없음 — 지금까지는 설계 시점 예상(design week4-generation-async.md §2.h, week5-deployment.md R10)이었지만, 첫 실제 검증에서 Voyage 무료 티어(3 RPM/10K TPM)로 실제 429가 다수 발생해 구체적으로 확인됨(이슈 4). v0 규모에선 "결제수단 등록으로 한도 완화 + 증분 재인덱싱으로 NULL 임베딩 자연 치유"라는 우회로 넘겼으나, 재시도 로직 자체는 여전히 W6 스코프.
+- **[관찰]** `claude-sonnet-5`는 `temperature`를 deprecated로 거부하는데(이번에 수정 완료), `claude-haiku-4-5-20251001`은 현재 여전히 `temperature`를 받아들인다 — 다만 향후 Haiku 쪽도 같은 이유로 deprecated될 가능성을 배제할 수 없음. `HaikuSummaryClient`/`HaikuHierarchicalSummaryClient`는 지금 당장 수정하지 않되, 다음에 Haiku 모델 id를 올릴 때(예: 차기 Haiku 세대) 같은 400을 다시 겪을 수 있다는 점을 미리 인지만 해둔다.

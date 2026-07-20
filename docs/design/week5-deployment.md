@@ -281,3 +281,11 @@ CLAUDE.md 비용 규율("개발·디버깅은 작은 샘플 레포 + Haiku로. �
 ### 7.6 환경/실행 각주
 
 이번 슬라이스는 코드/설정 산출물만 준비했고, 실제 첫 번째 비-mock LLM 호출(이 프로젝트 최초의 실비용 발생 지점)과 서버 배포 자체는 여기 포함되지 않는다 — `docs/deployment.md` §5를 사용자가 직접 순서대로 실행해야 한다. 배포 토폴로지는 IP+HTTP(도메인 없음, Phase 1 이전이라 인증 없음), 단일 VPS + docker-compose(설계 §6 확정 사항 그대로), 인증/레이트리밋은 v0 스코프 밖으로 명시적으로 accept됨(design §3 R9).
+
+### 7.7 첫 실제 검증 (§2.h 런북 실행 결과) — 2026-07-21
+
+§2.h 런북(로컬 `bootRun` + 실제 Anthropic/Voyage 키 + `sindresorhus/slugify`)을 실행, 인덱싱→임베딩→계층요약→학습자료 생성 전 과정이 **실제 API로 end-to-end 성공**했다. 상세 조사·시도·원인·해결은 `docs/debugging/2026-07-21-first-real-validation.md`에 별도 기록(다섯 이슈: 네이티브 postgres 포트 선점, `.env` vs `application-local.yml` 로딩 경로 혼선 2건, Voyage 무료 티어 레이트리밋, Sonnet `temperature` 400).
+
+실제 코드 변경은 그 중 하나뿐: **`SonnetGenerationClient.generate`가 더 이상 `temperature`를 요청 바디에 보내지 않는다** — `claude-sonnet-5`가 이 파라미터를 deprecated로 거부함을 실호출로 처음 확인(design §2.h가 "각주로만 남겨둔 가정값, 첫 실제 검증 대상"이라 미리 지목했던 지점이 정확히 여기서 드러남). Haiku(`claude-haiku-4-5-20251001`)는 `temperature`를 여전히 받아들이므로 `HaikuSummaryClient`/`HaikuHierarchicalSummaryClient`는 변경하지 않았다. 회귀 방지로 `SonnetGenerationClientTest`에 요청 바디가 `temperature`를 포함하지 않음을 고정하는 테스트를 추가.
+
+나머지 네 이슈는 전부 로컬 환경/설정 문제(리포 코드 변경 없음) — 요지는 "`.env`는 prod docker-compose 배포 전용, 로컬 `bootRun`은 `application-local.yml`을 쓴다"는 원칙이 실제로 안 지켜져 두 건(Voyage 401, DB 인증 실패)이 발생했다는 것. `llm_call_log` 실측 비용(인덱싱+생성 1건 ≈ $0.072, 인덱싱 자체는 ≈ $0.02로 재사용됨)은 PROJECT_SPEC §0/§2의 비용 서사 근거로 디버깅 문서에 정리했다.
