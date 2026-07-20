@@ -6,6 +6,7 @@ import com.codelearn.indexing.LocalPathSource;
 import com.codelearn.indexing.RepositorySource;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.service.IndexingTriggerService;
+import com.codelearn.service.LocalSourceProperties;
 import com.codelearn.service.RepositoryNotFoundException;
 import com.codelearn.web.dto.RepositoryCreateRequest;
 import com.codelearn.web.dto.RepositoryResponse;
@@ -32,11 +33,14 @@ public class RepositoryController {
 
     private final IndexingTriggerService indexingTriggerService;
     private final RepositoryRepository repositoryRepository;
+    private final LocalSourceProperties localSourceProperties;
 
     public RepositoryController(IndexingTriggerService indexingTriggerService,
-                                 RepositoryRepository repositoryRepository) {
+                                 RepositoryRepository repositoryRepository,
+                                 LocalSourceProperties localSourceProperties) {
         this.indexingTriggerService = indexingTriggerService;
         this.repositoryRepository = repositoryRepository;
+        this.localSourceProperties = localSourceProperties;
     }
 
     @PostMapping
@@ -53,7 +57,9 @@ public class RepositoryController {
                     ? request.identifier()
                     : GitCloneSource.identifierFor(location);
         } else {
+            RequestValidation.requireLocalSourceEnabled(localSourceProperties);
             Path directory = Path.of(location);
+            RequestValidation.requireWithinAllowedBaseDirectory(directory, localSourceProperties);
             source = new LocalPathSource(directory);
             identifier = hasText(request.identifier())
                     ? request.identifier()

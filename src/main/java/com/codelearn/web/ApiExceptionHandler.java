@@ -1,6 +1,7 @@
 package com.codelearn.web;
 
 import com.codelearn.service.DuplicateIndexingException;
+import com.codelearn.service.LocalSourceDisabledException;
 import com.codelearn.service.MaterialNotFoundException;
 import com.codelearn.service.RepositoryNotFoundException;
 import com.codelearn.service.RepositoryNotReadyException;
@@ -48,6 +49,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(MaterialNotFoundException.class)
     public ResponseEntity<Map<String, String>> handleMaterialNotFound(MaterialNotFoundException e) {
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", e.getMessage()));
+    }
+
+    @ExceptionHandler(LocalSourceDisabledException.class)
+    public ResponseEntity<Map<String, String>> handleLocalSourceDisabled(LocalSourceDisabledException e) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", e.getMessage()));
     }
 
     @ExceptionHandler(TaskRejectedException.class)

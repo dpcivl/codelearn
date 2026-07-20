@@ -65,6 +65,42 @@ class SonnetGenerationClientTest {
     }
 
     @Test
+    void requestBodyDoesNotSendTemperature() {
+        // Regression test for the Week 5 real-API validation fix: claude-sonnet-5 rejects
+        // `temperature` ("`temperature` is deprecated for this model", 400) -- confirmed
+        // live against the real Anthropic API (docs/debugging/2026-07-21-first-real-validation.md).
+        // Locks in SonnetGenerationClient.generate's deliberate omission of the field so a
+        // future refactor (e.g. "unify with HaikuSummaryClient's request-building code")
+        // can't silently re-add it and reintroduce the 400. Haiku clients still send
+        // temperature (still accepted) and are unaffected by this test.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.model").value("claude-sonnet-5-test"))
+                .andExpect(jsonPath("$.max_tokens").value(2000))
+                .andExpect(jsonPath("$.system").value("system prompt"))
+                .andExpect(jsonPath("$.messages").exists())
+                .andExpect(jsonPath("$.messages[0].content[0].cache_control.type").value("ephemeral"))
+                .andExpect(jsonPath("$.temperature").doesNotExist())
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-sonnet-5-test",
+                          "content": [{"type": "text", "text": "text"}],
+                          "usage": {"input_tokens": 10, "output_tokens": 5}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        SonnetGenerationClient client = new SonnetGenerationClient(builder, properties);
+
+        client.generate("system prompt", "cacheable repo summary", "user message");
+
+        server.verify();
+    }
+
+    @Test
     void stillParsesANormalResponseWithCacheUsageFieldsPresentAndIgnored() {
         // Anthropic responses can additionally carry cache_creation_input_tokens/
         // cache_read_input_tokens once cache_control is used (design §2.e) -- verify the

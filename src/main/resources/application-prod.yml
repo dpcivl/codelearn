@@ -1,0 +1,64 @@
+# Production profile overrides -- COMMITTED, zero secret literals (same rule as the base
+# application.yml). Activated via SPRING_PROFILES_ACTIVE=prod (docker-compose.prod.yml).
+# Real credentials/API keys live only in the server's `.env` (gitignored, never
+# committed) -- see .env.example for the required keys (design doc
+# week5-deployment.md §2.d).
+#
+# spring.datasource.*/anthropic.api-key/voyage.api-key are DELIBERATELY not repeated
+# here -- the base application.yml already reads them from
+# ${ENV_VAR:dev-default} placeholders (env-driven pattern, unchanged). This profile only
+# overrides the handful of settings that need a genuinely different value in prod.
+
+spring:
+  datasource:
+    hikari:
+      # Smaller than the base profile's 20 (application.yml) -- a single small VPS has
+      # far less headroom than a dev machine. Still an unmeasured, conservative starting
+      # value (same "be honest this is a guess" stance as codelearn.indexing.async.*
+      # below, and as application.yml's own comment on maximum-pool-size) -- revisit once
+      # real load is observed (tracked in docs/backlog.md).
+      maximum-pool-size: 10
+
+# Public-instance actuator exposure: health only (no info/env/heapdump/beans/metrics --
+# none of those were ever in the base profile's exposure list either, this just also
+# drops `info`, the one extra the base profile carries for local-dev convenience).
+# show-details stays at the base profile's `never` -- re-affirmed here explicitly since
+# this is the profile that is actually internet-facing.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+# §0 (design doc week5-deployment.md): the one behavior change deployment requires.
+# sourceType=LOCAL is an unauthenticated arbitrary-file-read primitive once this API is
+# reachable from the public internet (design §0.1) -- disabled here. GIT (scheme-
+# allowlisted to https://.../git@... in web.RequestValidation, public GitHub URLs) is the
+# only source type this profile accepts. allowed-base-directory is intentionally left
+# unset -- (A) alone (enabled=false) already covers this profile; the base-directory
+# allowlist exists for the "LOCAL enabled but restricted" middle ground, which prod does
+# not use.
+codelearn:
+  local-source:
+    enabled: false
+  indexing:
+    async:
+      # Same conservative-default reasoning as maximum-pool-size above -- a small VPS,
+      # not a load-tested number (base profile's core=2/max=3 assumes more headroom than
+      # a small single-VPS deployment realistically has).
+      core-pool-size: 1
+      max-pool-size: 2
+      queue-capacity: 10
+
+# stdout only (container logging convention, design §2.f) -- docker's json-file log
+# driver + docker-compose.prod.yml's max-size/max-file options own rotation; no separate
+# logging infrastructure is introduced here. INFO is intentionally not lowered to DEBUG
+# anywhere -- LLM request/response bodies are not logged today (verified, unchanged) and
+# raising verbosity in prod would risk that changing by accident later.
+logging:
+  level:
+    root: INFO
+    com.codelearn: INFO

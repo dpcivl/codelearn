@@ -1,0 +1,47 @@
+name: Docker Publish
+
+# Separate from ci.yml (design doc week5-deployment.md §2.g) -- ci.yml (tests) still runs
+# on every push/PR unchanged. This workflow only builds + publishes an image, and only on
+# pushes to main or a version tag, so it doesn't run (and doesn't need GHCR write
+# permissions) on every feature-branch push/PR.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Needed to push to GHCR. Also requires the repo's Settings > Actions > General >
+      # "Workflow permissions" to allow "Read and write permissions" -- a one-time,
+      # user-side repo setting (design §2.g/§4.2), not something this workflow file alone
+      # can grant itself.
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image tags/labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=tag
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

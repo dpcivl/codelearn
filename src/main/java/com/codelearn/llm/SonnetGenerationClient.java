@@ -67,10 +67,12 @@ public class SonnetGenerationClient implements GenerationClient {
                 "cache_control", Map.of("type", "ephemeral")));
         contentBlocks.add(Map.of("type", "text", "text", userMessage));
 
+        // NOTE: `temperature` is intentionally NOT sent — claude-sonnet-5 rejects it
+        // ("`temperature` is deprecated for this model", 400), confirmed against the real
+        // API during Week 5 validation. Haiku (summary/hierarchical) still accepts it.
         Map<String, Object> requestBody = Map.of(
                 "model", properties.getSonnetModel(),
                 "max_tokens", properties.getSonnetMaxTokens(),
-                "temperature", properties.getSonnetTemperature(),
                 "system", systemPrompt,
                 "messages", List.of(Map.of("role", "user", "content", contentBlocks)));
 
