@@ -1,5 +1,7 @@
 /**
  * Claude API integration (summarization, generation, embeddings).
- * Placeholder in Week 1 — implemented from Week 2 onward. No LLM code yet.
+ * Week 2 adds the project's first LLM call: Haiku-based file summarization via
+ * {@link com.codelearn.llm.HaikuSummaryClient} (Spring RestClient, no SDK dependency).
+ * Sonnet-based generation and embeddings follow in later weeks.
  */
 package com.codelearn.llm;
