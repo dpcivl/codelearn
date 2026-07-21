@@ -2,8 +2,13 @@ package com.codelearn.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -252,31 +257,49 @@ class GenerationServiceTest {
     }
 
     @Test
-    void generateOnARepositoryWithNoEmbeddedChunksFailsFastWithoutCallingSonnet() {
+    void generateOnARepositoryWithNoEmbeddedChunksFailsFastWithoutCallingVoyageOrSonnet() {
         // READY but nothing indexed yet (or embedding backfill never ran) -- there is no
         // RAG context to generate from, so this must not silently call Sonnet with an
         // empty snippet section (design doc generation-failure-handling.md §A #1 -- our
         // own state, not an upstream failure, hence NoIndexedContentException/409 rather
         // than LlmUpstreamException/502).
+        //
+        // Updated by design doc cost-report-failed-bucket.md §②A (prevention slice):
+        // this used to spend a real Voyage query-embedding call BEFORE discovering there
+        // was nothing to search, then record that spend as QUERY_EMBEDDING_FAILED. That
+        // was wasted spend, not a regression to preserve -- existsEmbeddedByRepositoryId()
+        // now blocks the request before any network call happens, so this repository's
+        // zero-chunk state costs nothing at all (verifyNoInteractions + zero log rows),
+        // while still surfacing the exact same NoIndexedContentException/409 to the caller.
         Repository repository = readyRepositoryWithSummary("gen-no-chunks", "summary");
-        when(voyageEmbeddingClient.embedQuery(anyString()))
-                .thenReturn(new QueryEmbeddingResult(axisVector(0, 1f), "voyage-code-3-test", 3));
 
         assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
                 .isInstanceOf(NoIndexedContentException.class)
                 .hasMessageContaining(repository.getId().toString());
 
+        verifyNoInteractions(voyageEmbeddingClient);
         verifyNoInteractions(generationClient);
+        assertThat(logsFor(repository)).isEmpty();
+    }
 
-        // The Voyage query embedding call above already succeeded and was billed --
-        // GenerationService's catch-and-rethrow must still record that cost (design §②C-2)
-        // even though the request overall failed for an unrelated reason.
-        List<LlmCallLog> logs = logsFor(repository);
-        assertThat(logs).hasSize(1);
-        LlmCallLog embeddingLog = logs.get(0);
-        assertThat(embeddingLog.getPurpose()).isEqualTo("QUERY_EMBEDDING_FAILED");
-        assertThat(embeddingLog.getModel()).isEqualTo("voyage-code-3-test");
-        assertThat(embeddingLog.getInputTokens()).isEqualTo(3);
+    @Test
+    void generateOnARepositoryWithOnlyUnembeddedChunksAlsoFailsFastWithoutCallingVoyage() {
+        // Distinct from the fully-empty case above: this repository has code_chunk rows
+        // (chunking ran) but none of them have an embedding yet (the backfill pass hasn't
+        // run) -- existsEmbeddedByRepositoryId() must check embedding IS NOT NULL, not just
+        // "does at least one chunk row exist", or this case would slip past the prevention
+        // check and still waste a Voyage call before findNearestByRepository (which also
+        // filters on embedding IS NOT NULL) found nothing.
+        Repository repository = readyRepositoryWithSummary("gen-unembedded-chunks", "summary");
+        SourceFile file = sourceFileRepository.save(new SourceFile(repository, "A.java", "h", "java"));
+        codeChunkRepository.save(new CodeChunk(file, "content", null, 1, 1)); // embedding left null
+
+        assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
+                .isInstanceOf(NoIndexedContentException.class);
+
+        verifyNoInteractions(voyageEmbeddingClient);
+        verifyNoInteractions(generationClient);
+        assertThat(logsFor(repository)).isEmpty();
     }
 
     @Test
@@ -313,7 +336,13 @@ class GenerationServiceTest {
 
     @Test
     void generateWhenQueryEmbeddingItselfThrowsAnLlmUpstreamExceptionRecordsOnlyThatRowAndNeverCallsGeneration() {
+        // Needs at least one embedded chunk (design doc cost-report-failed-bucket.md §②A):
+        // otherwise the new existsEmbeddedByRepositoryId() prevention check would throw
+        // NoIndexedContentException before voyageEmbeddingClient is ever called, and this
+        // test's whole point -- Voyage itself failing -- would never be exercised.
         Repository repository = readyRepositoryWithSummary("gen-embedding-upstream-failure", "summary");
+        SourceFile file = sourceFileRepository.save(new SourceFile(repository, "A.java", "h", "java"));
+        saveChunk(file, "content", axisVector(0, 1f));
         LlmUpstreamException upstreamFailure = new LlmUpstreamException(
                 "Voyage API returned no embedding for the query text", "QUERY_EMBEDDING_FAILED",
                 "voyage-code-3-test", 9, null);
@@ -329,6 +358,51 @@ class GenerationServiceTest {
         assertThat(logs.get(0).getPurpose()).isEqualTo("QUERY_EMBEDDING_FAILED");
         assertThat(logs.get(0).getModel()).isEqualTo("voyage-code-3-test");
         assertThat(logs.get(0).getInputTokens()).isEqualTo(9);
+    }
+
+    @Test
+    void generateWhenTheExistenceCheckPassesButTheNearestQueryFindsNothingAnywayStillThrowsNoIndexedContent() {
+        // qa-tester gap-close: exercises the "Deliberately KEPT" backstop comment on
+        // GenerationService's chunks.isEmpty() check -- existsEmbeddedByRepositoryId()
+        // returning true and findNearestByRepository() finding rows are two separate,
+        // non-transactional calls (R9), so a concurrent re-index deleting this repository's
+        // chunks in the window between them is a real (if rare) race. Not reproducible with
+        // a real DB without an actual concurrent delete, so this is a pure-Mockito unit test
+        // (unlike every other test in this class, which goes through the real
+        // Testcontainers-backed CodeChunkRepository) that stubs both repository calls
+        // directly to simulate that window: exists=true, findNearest=empty.
+        RepositoryRepository repositoryRepositoryMock = mock(RepositoryRepository.class);
+        CodeChunkRepository codeChunkRepositoryMock = mock(CodeChunkRepository.class);
+        ModuleSummaryRepository moduleSummaryRepositoryMock = mock(ModuleSummaryRepository.class);
+        VoyageEmbeddingClient voyageEmbeddingClientMock = mock(VoyageEmbeddingClient.class);
+        GenerationClient generationClientMock = mock(GenerationClient.class);
+        MaterialWriter materialWriterMock = mock(MaterialWriter.class);
+
+        Long repositoryId = 42L;
+        Repository repository = new Repository("local:race-condition", RepositoryStatus.READY);
+        repository.setRepoSummaryText("summary");
+        when(repositoryRepositoryMock.findById(repositoryId)).thenReturn(java.util.Optional.of(repository));
+        when(codeChunkRepositoryMock.existsEmbeddedByRepositoryId(repositoryId)).thenReturn(true);
+        when(voyageEmbeddingClientMock.embedQuery(anyString()))
+                .thenReturn(new QueryEmbeddingResult(axisVector(0, 1f), "voyage-code-3-test", 3));
+        when(codeChunkRepositoryMock.findNearestByRepository(eq(repositoryId), any(), anyInt()))
+                .thenReturn(List.of()); // the race: gone by the time this query runs
+
+        GenerationService service = new GenerationService(repositoryRepositoryMock, codeChunkRepositoryMock,
+                moduleSummaryRepositoryMock, voyageEmbeddingClientMock, generationClientMock, materialWriterMock,
+                new GenerationProperties());
+
+        assertThatThrownBy(() -> service.generate(repositoryId, "topic", null))
+                .isInstanceOf(NoIndexedContentException.class)
+                .hasMessageContaining(repositoryId.toString());
+
+        verifyNoInteractions(generationClientMock);
+        // Same *_FAILED accounting as any other post-embedding failure (design
+        // cost-report-failed-bucket.md §②A's backstop comment: "no behavior difference to
+        // the caller" vs. the pre-existence-check era) -- the already-billed Voyage call
+        // must still be salvaged, not silently dropped just because this path is now rare.
+        verify(materialWriterMock).writeFailedCallLogs(eq(repository), any(QueryEmbeddingResult.class), isNull(),
+                any(NoIndexedContentException.class));
     }
 
     private List<LlmCallLog> logsFor(Repository repository) {
@@ -458,7 +532,14 @@ class GenerationServiceTest {
         // Voyage's own call never got a body back, so there is no billed usage anywhere.
         // Must not fabricate a row, must never call generationClient, and must rethrow the
         // exact same exception instance unchanged.
+        //
+        // Needs a real embedded chunk (design doc cost-report-failed-bucket.md §②A) so the
+        // existsEmbeddedByRepositoryId() prevention check passes and voyageEmbeddingClient
+        // actually gets called -- otherwise NoIndexedContentException would preempt this
+        // test's intended RestClientException scenario.
         Repository repository = readyRepositoryWithSummary("gen-embedding-restclient-failure", "summary");
+        SourceFile file = sourceFileRepository.save(new SourceFile(repository, "A.java", "h", "java"));
+        saveChunk(file, "content", axisVector(0, 1f));
         RestClientException restFailure = new RestClientException("Connection refused");
         when(voyageEmbeddingClient.embedQuery(anyString())).thenThrow(restFailure);
 

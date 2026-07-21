@@ -38,6 +38,7 @@ class CostReportControllerTest {
                 List.of(), List.of(),
                 new CostBucket(List.of("FILE_SUMMARY"), 15L, new BigDecimal("2.200000")),
                 new CostBucket(List.of("GENERATION"), 8L, new BigDecimal("0.840000")),
+                new CostBucket(List.of(), 0L, null),
                 4L, new BigDecimal("0.210000"));
         when(costReportService.buildGlobalReport()).thenReturn(response);
 
@@ -50,6 +51,7 @@ class CostReportControllerTest {
                 .andExpect(jsonPath("$.unpricedCallCount").value(0))
                 .andExpect(jsonPath("$.indexing.calls").value(15))
                 .andExpect(jsonPath("$.generation.calls").value(8))
+                .andExpect(jsonPath("$.failed.calls").value(0))
                 .andExpect(jsonPath("$.avgGenerationCostPerMaterialUsd").value(0.21));
     }
 
@@ -60,6 +62,7 @@ class CostReportControllerTest {
                 List.of(), List.of(),
                 new CostBucket(List.of(), 0L, null),
                 new CostBucket(List.of("GENERATION"), 1L, new BigDecimal("0.100000")),
+                new CostBucket(List.of(), 0L, null),
                 1L, new BigDecimal("0.100000"));
         when(costReportService.buildRepositoryReport(5L)).thenReturn(response);
 
@@ -71,10 +74,31 @@ class CostReportControllerTest {
     }
 
     @Test
+    void repositoryReportSurfacesTheFailedBucketWhenThereAreFailedCalls() throws Exception {
+        // design doc cost-report-failed-bucket.md §②B -- the whole point of the new field
+        // is that it is visible in the JSON response, not just computed internally.
+        CostReportResponse response = new CostReportResponse(
+                6L, null, 3L, new BigDecimal("0.150000"), 0L,
+                List.of(), List.of(),
+                new CostBucket(List.of(), 0L, null),
+                new CostBucket(List.of("GENERATION"), 1L, new BigDecimal("0.100000")),
+                new CostBucket(List.of("QUERY_EMBEDDING_FAILED"), 2L, new BigDecimal("0.050000")),
+                1L, new BigDecimal("0.100000"));
+        when(costReportService.buildRepositoryReport(6L)).thenReturn(response);
+
+        mockMvc.perform(get("/repositories/6/cost"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.failed.purposes[0]").value("QUERY_EMBEDDING_FAILED"))
+                .andExpect(jsonPath("$.failed.calls").value(2))
+                .andExpect(jsonPath("$.failed.costUsd").value(0.05));
+    }
+
+    @Test
     void globalReportWithNoDataYetRendersNullMonetaryFieldsAsJsonNullNotZero() throws Exception {
         CostReportResponse response = new CostReportResponse(
                 null, 0L, 0L, null, 0L,
                 List.of(), List.of(),
+                new CostBucket(List.of(), 0L, null),
                 new CostBucket(List.of(), 0L, null),
                 new CostBucket(List.of(), 0L, null),
                 0L, null);
@@ -101,6 +125,7 @@ class CostReportControllerTest {
                 List.of(), List.of(),
                 new CostBucket(List.of(), 0L, null),
                 new CostBucket(List.of("GENERATION"), 2L, new BigDecimal("0.200000")),
+                new CostBucket(List.of(), 0L, null),
                 0L, null);
         when(costReportService.buildRepositoryReport(5L)).thenReturn(response);
 

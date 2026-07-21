@@ -17,6 +17,16 @@ import java.util.List;
  * input rate) or omit calls entirely (unpriced models, pre-Week-4c rows — surfaced via
  * {@code unpricedCallCount} rather than silently folded into {@code totalEstimatedCostUsd}
  * as zero).
+ *
+ * <p>{@code failed} (design doc cost-report-failed-bucket.md §②B) is cost that was spent
+ * but produced no usable {@code learning_material} — every {@code llm_call_log} row whose
+ * purpose ends in {@code _FAILED} (the convention {@code MaterialWriter.writeFailedCallLogs}
+ * writes for a generation request that failed after at least one billed call). Disjoint
+ * from {@code indexing}/{@code generation}, which only match successful-purpose literals
+ * exactly. Already folded into {@code totalEstimatedCostUsd} (unchanged by this field's
+ * addition) — {@code failed} exists purely to break that total back out so "money spent
+ * with nothing to show for it" is visible on its own instead of hiding inside the grand
+ * total.
  */
 public record CostReportResponse(
         Long repositoryId,
@@ -28,6 +38,7 @@ public record CostReportResponse(
         List<ModelCostItem> byModel,
         CostBucket indexing,
         CostBucket generation,
+        CostBucket failed,
         long materialCount,
         BigDecimal avgGenerationCostPerMaterialUsd) {
 }

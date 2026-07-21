@@ -130,6 +130,10 @@
 
 - **크레딧 충전 기반 BM** — 요청당 실변동비(LLM 토큰) pass-through 모델. 계측(`llm_call_log.estimated_cost` + `GET /reports/cost` 비용 리포트)은 이미 있음. 선결 조건: 인증/멀티유저(Phase 1), 결제 PG 연동(Toss/Stripe 등, PCI 컴플라이언스는 PG에 위임), 크레딧 원장 reserve→settle(생성 실패 시 환불) 트랜잭션 설계, 가격/마진 정책, 청구·세금·환불 정책. 수익화는 실제 수요 확인 후 착수 — 지금은 설계·기록만 하고 v0 로드맵(UI→배포→포트폴리오)은 그대로 유지한다. (사용자 2026-07-21 제안, park 결정.)
 
+## 비용 리포트 개선(failed 버킷)에서 나온 후속 (2026-07-21) — `docs/reviews/cost-report-failed-bucket.md`
+
+- **[정리] `existsEmbeddedByRepositoryId`와 `countEmbeddedByRepositoryId` WHERE절 중복** — 두 메서드가 "임베딩이 있는 청크"라는 동일한 `WHERE c.sourceFile.repository.id = :repositoryId AND c.embedding IS NOT NULL` 조건을 갖는 사실상 중복 쿼리다. 전자는 `SELECT COUNT(c) > 0`로 boolean을 반환하지만, HQL의 이 형태는 진짜 SQL `EXISTS` short-circuit이 아니라 여전히 매칭 행 전체를 카운트한다 — 기능은 정확하고 테스트로 실증됐으나 성능상 이점은 없다. 후속 정리 후보: (a) 진짜 `SELECT CASE WHEN EXISTS(...) THEN true ELSE false END` 형태로 바꿔 실제 short-circuit을 얻거나, (b) 신규 쿼리 없이 기존 `countEmbeddedByRepositoryId(id) > 0`를 자바 쪽에서 재사용해 메서드 하나로 합친다. v0 규모에선 무해(둘 다 인덱스 커버), 리팩터 전용. (리뷰 `docs/reviews/cost-report-failed-bucket.md` §7 미약 #1)
+
 ## 배치 API 인덱싱 — 설계 완료·구현 보류 (park, 2026-07-21)
 
 - **`docs/design/batch-api-indexing.md`** 설계 완료. 정량 근거로 **지금 구현 안 함** 결정(`docs/decisions.md` "배치 API 인덱싱: 정량 근거로 보류" 참조). 파일별 Haiku 요약을 Message Batches API(입출력 50% 할인)로 전환하는 슬라이스지만, 인덱싱 레포당 1회 재사용이라 절감액이 작고(추정 레포당 ≈$0.33) 파이프라인 2단계 재구조화·스레드풀 점유·`/progress`/하트비트 설계 충돌 등 복잡도가 크다. 다시 꺼낼 조건: 멀티유저 볼륨 증가 / 대형 레포 / `/progress` 재설계. 착수 시 설계 §②~§⑦ 그대로 사용.
@@ -140,4 +144,4 @@
 
 ## 생성 실패 처리에서 파생된 후속 (2026-07-21, PR 리뷰에서 발견)
 
-- **[리포팅] `CostReportService` 명명 버킷에 `_FAILED` purpose 미포함** — 생성 실패 슬라이스가 실패한 유료 호출을 `llm_call_log`에 `QUERY_EMBEDDING_FAILED`/`GENERATION_FAILED`로 기록하지만, `CostReportService`의 `GENERATION_PURPOSES`/`INDEXING_PURPOSES` allowlist는 이 접미사 purpose를 포함하지 않는다. 결과: 전체 합계(`totalEstimatedCostUsd`)엔 실패 비용이 정상 포함되지만, 명명 버킷(`generation.costUsd` 등)에선 빠져 "총합 = 명명 버킷 합"이 어긋난다(현재 프론트가 실패 버킷을 아직 안 써서 사용자에게 잘못된 숫자가 보이진 않음). 후속: `CostReportService` + `CostReportResponse` DTO에 "실패/날린 비용(wasted)" 버킷을 추가해 리포트가 날린 비용을 명시적으로 분리 표시하도록 개선(프론트도 이 버킷 노출). 이걸 하면 생성-실패 슬라이스가 노린 "날린 비용 가시화"가 리포트 레벨까지 완성됨. (리뷰 `docs/reviews/generation-failure-handling.md` 보통 발견 #1)
+- ~~**[리포팅] `CostReportService` 명명 버킷에 `_FAILED` purpose 미포함**~~ — **완료(2026-07-21, `docs/design/cost-report-failed-bucket.md`).** `CostReportService.bucketFor`를 `Predicate<String>` 기반으로 일반화하고 `failed`(=`purpose.endsWith("_FAILED")`) 버킷을 신설, `CostReportResponse`에 `failed` 필드 additive로 추가. 이제 `indexing`+`generation`+`failed` = `totalEstimatedCostUsd`가 항상 성립. 프론트 비용 카드에도 `failed.calls > 0`일 때만 "실패로 날린 비용" 조건부 노출. 원 문제("생성 실패 슬라이스가 실패한 유료 호출을 `llm_call_log`에 `QUERY_EMBEDDING_FAILED`/`GENERATION_FAILED`로 기록하지만 명명 버킷엔 안 잡힘")는 완전히 해소됨. (리뷰 `docs/reviews/generation-failure-handling.md` 보통 발견 #1)

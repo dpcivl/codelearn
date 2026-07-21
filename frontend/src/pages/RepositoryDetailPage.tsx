@@ -193,6 +193,12 @@ export function RepositoryDetailPage() {
             <span className={styles.costLabel}>총 호출 수</span>
             <span className={styles.costValue}>{costState.data.totalCalls}</span>
           </div>
+          {costState.data.failed.calls > 0 && (
+            <div className={styles.costItem}>
+              <span className={styles.costLabel}>실패로 날린 비용</span>
+              <span className={styles.costValue}>{formatUsd(costState.data.failed.costUsd)}</span>
+            </div>
+          )}
         </div>
       )}
 

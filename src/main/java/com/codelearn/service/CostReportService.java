@@ -14,6 +14,7 @@ import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Predicate;
 import org.springframework.stereotype.Service;
 
 /**
@@ -43,6 +44,18 @@ public class CostReportService {
 
     /** purpose literals recorded by the generation flow — repeat once per learning material. */
     private static final Set<String> GENERATION_PURPOSES = Set.of("QUERY_EMBEDDING", "GENERATION");
+
+    /**
+     * Suffix convention {@code MaterialWriter.writeFailedCallLogs} already writes for a
+     * generation request that failed after at least one billed call (design doc
+     * generation-failure-handling.md §②C-5, e.g. {@code QUERY_EMBEDDING_FAILED},
+     * {@code GENERATION_FAILED}). Matched by suffix rather than an explicit
+     * {@code Set<String>} (design doc cost-report-failed-bucket.md §③.2) so a future
+     * failure purpose following the same convention (e.g. a Haiku indexing client's
+     * {@code FILE_SUMMARY_FAILED}) joins this bucket automatically, without another change
+     * here.
+     */
+    private static final String FAILED_SUFFIX = "_FAILED";
 
     private static final int AVERAGE_SCALE = 6; // matches llm_call_log.estimated_cost numeric(10,6)
 
@@ -94,8 +107,12 @@ public class CostReportService {
         }
         long unpricedCallCount = totalCalls - pricedCalls;
 
-        CostBucket indexing = bucketFor(byPurpose, INDEXING_PURPOSES);
-        CostBucket generation = bucketFor(byPurpose, GENERATION_PURPOSES);
+        CostBucket indexing = bucketFor(byPurpose, INDEXING_PURPOSES::contains);
+        CostBucket generation = bucketFor(byPurpose, GENERATION_PURPOSES::contains);
+        // Never overlaps indexing/generation: those two match purposes by exact set
+        // membership, so a "*_FAILED" literal (never itself a member of either set) cannot
+        // land there too (design doc cost-report-failed-bucket.md §②B).
+        CostBucket failed = bucketFor(byPurpose, purpose -> purpose.endsWith(FAILED_SUFFIX));
         BigDecimal avgGenerationCostPerMaterialUsd = averagePerMaterial(generation.costUsd(), materialCount);
 
         List<PurposeCostItem> purposeItems = byPurpose.stream()
@@ -106,20 +123,25 @@ public class CostReportService {
                 .toList();
 
         return new CostReportResponse(repositoryId, repositoryCount, totalCalls, totalCost, unpricedCallCount,
-                purposeItems, modelItems, indexing, generation, materialCount, avgGenerationCostPerMaterialUsd);
+                purposeItems, modelItems, indexing, generation, failed, materialCount, avgGenerationCostPerMaterialUsd);
     }
 
     /**
-     * Sums the purposes in {@code classification} out of {@code byPurpose}. A purpose that
+     * Sums the purposes {@code classifier} matches out of {@code byPurpose}. A purpose that
      * has never been logged simply does not contribute (§③ 5, "미분류 purpose ... 조용히
-     * 제외" — the same tolerance applies here to a classified-but-empty purpose).
+     * 제외" — the same tolerance applies here to a classified-but-empty purpose). A single
+     * predicate-based method (design doc cost-report-failed-bucket.md §②B/§③.3) rather than
+     * a separate exact-match overload plus a suffix-match overload — both the
+     * indexing/generation buckets ({@code Set::contains}) and the failed bucket
+     * ({@code String::endsWith}) are "does this purpose satisfy some test" with identical
+     * accumulation logic, so only the test itself needs to vary per call site.
      */
-    private static CostBucket bucketFor(List<PurposeCostAggregate> byPurpose, Set<String> classification) {
+    private static CostBucket bucketFor(List<PurposeCostAggregate> byPurpose, Predicate<String> classifier) {
         List<String> purposes = new ArrayList<>();
         long calls = 0;
         BigDecimal cost = null;
         for (PurposeCostAggregate aggregate : byPurpose) {
-            if (classification.contains(aggregate.purpose())) {
+            if (classifier.test(aggregate.purpose())) {
                 purposes.add(aggregate.purpose());
                 calls += aggregate.calls();
                 cost = addNullable(cost, aggregate.costUsd());

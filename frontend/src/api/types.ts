@@ -108,6 +108,10 @@ export interface CostBucket {
  * `web.dto.CostReportResponse`. `BigDecimal` fields are serialized as JSON numbers by
  * Jackson but consumed here as `string | number` and formatted defensively (see
  * `formatUsd` in `api/cost.ts`) -- never assume a fixed decimal-place count.
+ *
+ * `failed` (design doc cost-report-failed-bucket.md §②B) -- cost spent with no usable
+ * material produced (every `llm_call_log` row whose purpose ends in `_FAILED`). Already
+ * folded into `totalEstimatedCostUsd`; broken out here so it can be shown on its own.
  */
 export interface CostReportResponse {
   repositoryId: number | null;
@@ -119,6 +123,7 @@ export interface CostReportResponse {
   byModel: ModelCostItem[];
   indexing: CostBucket;
   generation: CostBucket;
+  failed: CostBucket;
   materialCount: number;
   avgGenerationCostPerMaterialUsd: UsdAmount;
 }
