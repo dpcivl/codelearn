@@ -264,6 +264,101 @@ class CostReportServiceTest {
     }
 
     @Test
+    void failedSuffixedPurposesAreClassifiedIntoTheFailedBucketNotIndexingOrGeneration() {
+        // design doc cost-report-failed-bucket.md §②B/⑥.1 -- the two purposes
+        // MaterialWriter.writeFailedCallLogs actually writes today must land only in
+        // `failed`, never in the exact-match indexing/generation buckets.
+        when(llmCallLogRepository.aggregateByPurpose(null)).thenReturn(List.of(
+                new PurposeCostAggregate("QUERY_EMBEDDING", 2L, 2L, 200L, 0L, new BigDecimal("0.020000")),
+                new PurposeCostAggregate("QUERY_EMBEDDING_FAILED", 1L, 1L, 100L, 0L, new BigDecimal("0.010000")),
+                new PurposeCostAggregate("GENERATION_FAILED", 1L, 1L, 500L, 100L, new BigDecimal("0.150000"))));
+        when(llmCallLogRepository.aggregateByModel(null)).thenReturn(List.of());
+        when(learningMaterialRepository.count()).thenReturn(0L);
+        when(repositoryRepository.count()).thenReturn(1L);
+
+        CostReportResponse response = costReportService.buildGlobalReport();
+
+        assertThat(response.failed().purposes())
+                .containsExactlyInAnyOrder("QUERY_EMBEDDING_FAILED", "GENERATION_FAILED");
+        assertThat(response.failed().calls()).isEqualTo(2L);
+        assertThat(response.failed().costUsd()).isEqualByComparingTo("0.160000");
+        // Successful QUERY_EMBEDDING must stay in generation, not bleed into failed.
+        assertThat(response.generation().purposes()).containsExactly("QUERY_EMBEDDING");
+        assertThat(response.generation().calls()).isEqualTo(2L);
+        assertThat(response.indexing().calls()).isZero();
+        // totalEstimatedCostUsd already included _FAILED rows before this change too.
+        assertThat(response.totalEstimatedCostUsd()).isEqualByComparingTo("0.180000");
+    }
+
+    @Test
+    void anArbitraryFutureFailedSuffixPurposeJoinsTheFailedBucketBySuffixNotAnExplicitSet() {
+        // design doc §③.2 -- proves the classifier is String::endsWith, not a hardcoded
+        // Set<String> of today's two known *_FAILED literals. Simulates a hypothetical
+        // future Haiku indexing failure purpose (docs/backlog.md's existing follow-up item)
+        // that CostReportService was never explicitly told about.
+        when(llmCallLogRepository.aggregateByPurpose(null)).thenReturn(List.of(
+                new PurposeCostAggregate("FILE_SUMMARY_FAILED", 3L, 3L, 300L, 0L, new BigDecimal("0.030000"))));
+        when(llmCallLogRepository.aggregateByModel(null)).thenReturn(List.of());
+        when(learningMaterialRepository.count()).thenReturn(0L);
+        when(repositoryRepository.count()).thenReturn(1L);
+
+        CostReportResponse response = costReportService.buildGlobalReport();
+
+        assertThat(response.failed().purposes()).containsExactly("FILE_SUMMARY_FAILED");
+        assertThat(response.failed().calls()).isEqualTo(3L);
+        assertThat(response.indexing().calls()).isZero(); // not accidentally caught by INDEXING_PURPOSES
+    }
+
+    @Test
+    void indexingGenerationAndFailedBucketsArePairwiseDisjointAndSumToTheGrandTotal() {
+        // qa-tester gap-close (audit item ⑤e) -- none of the existing failed-bucket tests
+        // exercised all three buckets simultaneously non-empty, so a classification bug
+        // that leaked a row into two buckets at once (double-counted in the sum) or into
+        // no bucket at all (silently dropped from the sum) would not have been caught.
+        // Mixes one exact-match indexing purpose, one exact-match generation purpose, and
+        // one *_FAILED purpose derived from an indexing-side literal (FILE_SUMMARY_FAILED)
+        // to also confirm a failed suffix never falls into indexing by prefix coincidence.
+        when(llmCallLogRepository.aggregateByPurpose(null)).thenReturn(List.of(
+                new PurposeCostAggregate("FILE_SUMMARY", 3L, 3L, 300L, 60L, new BigDecimal("1.000000")),
+                new PurposeCostAggregate("GENERATION", 2L, 2L, 200L, 100L, new BigDecimal("0.400000")),
+                new PurposeCostAggregate("FILE_SUMMARY_FAILED", 1L, 1L, 100L, 0L, new BigDecimal("0.050000"))));
+        when(llmCallLogRepository.aggregateByModel(null)).thenReturn(List.of());
+        when(learningMaterialRepository.count()).thenReturn(2L);
+        when(repositoryRepository.count()).thenReturn(1L);
+
+        CostReportResponse response = costReportService.buildGlobalReport();
+
+        assertThat(response.indexing().purposes()).containsExactly("FILE_SUMMARY");
+        assertThat(response.indexing().calls()).isEqualTo(3L);
+        assertThat(response.generation().purposes()).containsExactly("GENERATION");
+        assertThat(response.generation().calls()).isEqualTo(2L);
+        assertThat(response.failed().purposes()).containsExactly("FILE_SUMMARY_FAILED");
+        assertThat(response.failed().calls()).isEqualTo(1L);
+
+        long bucketedCalls = response.indexing().calls() + response.generation().calls() + response.failed().calls();
+        BigDecimal bucketedCost = response.indexing().costUsd()
+                .add(response.generation().costUsd())
+                .add(response.failed().costUsd());
+        assertThat(bucketedCalls).isEqualTo(response.totalCalls());
+        assertThat(bucketedCost).isEqualByComparingTo(response.totalEstimatedCostUsd());
+    }
+
+    @Test
+    void failedBucketIsEmptyNotNullWhenNoFailedCallsHaveEverBeenLogged() {
+        when(llmCallLogRepository.aggregateByPurpose(null)).thenReturn(List.of(
+                new PurposeCostAggregate("GENERATION", 1L, 1L, 100L, 50L, new BigDecimal("0.100000"))));
+        when(llmCallLogRepository.aggregateByModel(null)).thenReturn(List.of());
+        when(learningMaterialRepository.count()).thenReturn(1L);
+        when(repositoryRepository.count()).thenReturn(1L);
+
+        CostReportResponse response = costReportService.buildGlobalReport();
+
+        assertThat(response.failed().purposes()).isEmpty();
+        assertThat(response.failed().calls()).isZero();
+        assertThat(response.failed().costUsd()).isNull();
+    }
+
+    @Test
     void byModelIsPassedThroughAsModelCostItems() {
         when(llmCallLogRepository.aggregateByPurpose(null)).thenReturn(List.of());
         when(llmCallLogRepository.aggregateByModel(null)).thenReturn(List.of(

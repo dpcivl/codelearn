@@ -34,6 +34,7 @@ const readyCost: CostReportResponse = {
   byModel: [],
   indexing: { purposes: ['INDEXING'], calls: 1, costUsd: 0.01 },
   generation: { purposes: ['GENERATION'], calls: 2, costUsd: 0.005 },
+  failed: { purposes: [], calls: 0, costUsd: null },
   materialCount: 1,
   avgGenerationCostPerMaterialUsd: 0.0025,
 };
@@ -102,6 +103,33 @@ describe('RepositoryDetailPage', () => {
     renderDetail();
 
     expect(await screen.findByText('아직 생성된 학습자료가 없습니다.')).toBeInTheDocument();
+  });
+
+  describe('failed-cost bucket (design doc cost-report-failed-bucket.md §②C)', () => {
+    it('does not render the "실패로 날린 비용" line when the repository has no failed calls', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost); // failed.calls === 0
+
+      renderDetail();
+
+      await screen.findByText('총 비용');
+      expect(screen.queryByText('실패로 날린 비용')).not.toBeInTheDocument();
+    });
+
+    it('renders the "실패로 날린 비용" line with its amount when failed.calls > 0', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue({
+        ...readyCost,
+        failed: { purposes: ['QUERY_EMBEDDING_FAILED'], calls: 1, costUsd: 0.004 },
+      });
+
+      renderDetail();
+
+      expect(await screen.findByText('실패로 날린 비용')).toBeInTheDocument();
+      expect(screen.getByText('$0.0040')).toBeInTheDocument();
+    });
   });
 
   it('renders an error message for the cost card independently when the cost request fails', async () => {

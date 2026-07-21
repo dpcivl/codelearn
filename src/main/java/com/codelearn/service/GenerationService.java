@@ -76,6 +76,16 @@ public class GenerationService {
         if (repository.getStatus() != RepositoryStatus.READY) {
             throw new RepositoryNotReadyException(repositoryId, repository.getStatus());
         }
+        // Prevention check (design doc cost-report-failed-bucket.md §②A) -- deliberately
+        // BEFORE the try block, alongside the READY check above: this is a precondition
+        // failure, not a call failure, so there is nothing yet for
+        // materialWriter.writeFailedCallLogs to salvage. Blocks the Voyage query-embedding
+        // spend entirely for a repository with zero RAG content, instead of paying for the
+        // embedding first and only then discovering findNearestByRepository has nothing to
+        // search (the pre-existing behavior this replaces).
+        if (!codeChunkRepository.existsEmbeddedByRepositoryId(repositoryId)) {
+            throw new NoIndexedContentException(repositoryId);
+        }
 
         // Declared outside the try block on purpose (design doc
         // generation-failure-handling.md §②C-2): whichever of these got assigned before a
@@ -89,6 +99,15 @@ public class GenerationService {
             List<CodeChunk> chunks = codeChunkRepository.findNearestByRepository(
                     repositoryId, queryEmbedding.embedding(), properties.getTopK());
             if (chunks.isEmpty()) {
+                // Deliberately KEPT even though the existsEmbeddedByRepositoryId() check
+                // above already covers the common case (design doc
+                // cost-report-failed-bucket.md §②A) -- these two calls are not wrapped in
+                // one transaction (R9: slow external calls, including the Voyage call in
+                // between, must stay outside @Transactional), so a concurrent re-index
+                // deleting this repository's chunks (deleteBySourceFileId) between the
+                // existence check and this query is a real, if rare, race. Same exception/
+                // HTTP status either way -- no behavior difference to the caller, just a
+                // defensive backstop against sending Sonnet an empty snippet section.
                 throw new NoIndexedContentException(repositoryId);
             }
 
