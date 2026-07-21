@@ -82,3 +82,14 @@
 - **[정리] `purpose` 문자열 리터럴 기반 분류를 enum 또는 상수 참조로 묶기** — `CostReportService`의 `INDEXING_PURPOSES`/`GENERATION_PURPOSES`가 `Set<String>`이라 향후 새 purpose 추가나 기존 리터럴 오타에 대해 컴파일 타임 보증이 없다(design §③.5에서 이미 인지·기각한 트레이드오프, "미분류 purpose는 조용히 두 버킷에서만 빠지고 죽지 않는다"를 테스트로 커버해 지금 당장 위험하진 않음). 리포트뿐 아니라 4개 writer 클래스(`FileIndexWriter`, `HierarchicalSummaryIndexWriter` ×2, `EmbeddingIndexWriter`, `MaterialWriter` ×2)의 리터럴도 함께 건드리는 리팩터링이라 별도 슬라이스로. *(리뷰 미약 #1)*
 - **[정리] `@PathVariable Long id` 비숫자 입력 시 500 → 400 매핑** — `RepositoryController.get`과 `CostReportController`의 `/repositories/{id}/cost`가 공유하는 기존 갭. `ApiExceptionHandler`에 `MethodArgumentTypeMismatchException` 핸들러를 추가하는 작은 별도 슬라이스로 한 번에 처리 가능. *(리뷰 미약 #3)*
 - **[테스트 인프라] 테스트 병렬화를 켤 경우 `LlmCallLogRepositoryTest`의 `System.nanoTime()` 라벨 격리 재검증** — 전역(레포 스코프 없는) 집계 테스트들은 다른 테스트가 같은 GROUP BY 키를 오염시키지 않도록 purpose/model 라벨에 `System.nanoTime()` 접미사를 붙여 격리한다(현재는 단일 스레드 실행 전제로 충분). Gradle 테스트 병렬 실행(`maxParallelForks` 등)을 켜는 시점엔 동시 실행 스레드 간 `nanoTime()` 충돌 가능성이 이론상 없는지, 또는 더 강한 격리(예: `UUID`)가 필요한지 다시 확인할 것. (qa-tester 감사 지적)
+
+## Week 6에서 나온 후속(비차단) — `docs/design/week6-frontend-react.md`
+
+- **[Phase 5 이후 후보] `BrowserRouter` 전환 + REST를 `/api/**`로 리네이밍** — 지금은 `HashRouter`(`#/repositories/3`)로 시작(design §②-3-A). 깨끗한 URL(`/repositories/3`)로 가려면 SPA 라우트와 기존 REST 경로(`/repositories/{id}` 등)가 정확히 충돌하므로, 모든 컨트롤러의 `@RequestMapping`을 `/api/**`로 옮기는 리네이밍(기계적이지만 테스트 경로까지 전부 수정)이 선행돼야 한다. 별도 슬라이스로 제안, 사용자 승인 시 착수.
+- **[정리] 프론트 데이터 페칭/상태관리 재검토 시점** — 화면·엔드포인트가 지금 규모(6개)를 눈에 띄게 넘어서면(design §②-4가 기각한) TanStack Query/SWR 도입을 재검토. 지금은 `useFetch`/`usePolling` 커스텀 훅으로 충분(오버엔지니어링 금지 원칙 유지).
+- **[정리] `GET /reports/cost`(전역 비용 리포트) 프론트 미소비** — 이번 슬라이스는 `GET /repositories/{id}/cost`(레포별 비용 카드)만 소비한다. 여러 레포를 한눈에 비교하는 전역 대시보드가 필요해지면 후속 슬라이스로.
+- **[정리] CI `frontend` job의 `npm ci` 중복** — 워크플로우가 명시적으로 `npm ci`(테스트 실행용)를 한 번 돌리고, 뒤이은 `./gradlew bootJar`가 내부적으로 `buildFrontend`←`npmRunBuild`←`npmInstall` 태스크 그래프를 통해 `npm ci`를 다시 실행한다(같은 job 안에서 Gradle 태스크 이력이 없어 up-to-date 판정을 못 받음 — 무해하지만 CI 시간 낭비). 리뷰에서 "미약"으로 지적됨. 손쉬운 수정으로는 `-PskipFrontendNpm=true`를 붙이는 방법이 있으나, 이 플래그는 `npmInstall`뿐 아니라 `npmRunBuild`(vite build)까지 함께 건너뛰게 설계돼 있어(Docker의 "dist가 이미 별도로 빌드됨" 전제 전용) CI에서 그대로 쓰면 실제 프론트 번들이 비어버린다 — `buildFrontend`의 스킵 플래그를 install/build 두 단계로 쪼개는 빌드 로직 변경이 선행돼야 해서 "쉬운 정리"로 보기 어려움(build.gradle.kts 핵심 로직 변경은 사용자 승인 필요). 지금은 건드리지 않고 기록만.
+
+## Phase 2 — 수익화 (park, 2026-07-21)
+
+- **크레딧 충전 기반 BM** — 요청당 실변동비(LLM 토큰) pass-through 모델. 계측(`llm_call_log.estimated_cost` + `GET /reports/cost` 비용 리포트)은 이미 있음. 선결 조건: 인증/멀티유저(Phase 1), 결제 PG 연동(Toss/Stripe 등, PCI 컴플라이언스는 PG에 위임), 크레딧 원장 reserve→settle(생성 실패 시 환불) 트랜잭션 설계, 가격/마진 정책, 청구·세금·환불 정책. 수익화는 실제 수요 확인 후 착수 — 지금은 설계·기록만 하고 v0 로드맵(UI→배포→포트폴리오)은 그대로 유지한다. (사용자 2026-07-21 제안, park 결정.)

@@ -12,6 +12,7 @@ import com.codelearn.web.dto.RepositoryCreateRequest;
 import com.codelearn.web.dto.RepositoryResponse;
 import com.codelearn.web.dto.RepositorySourceType;
 import java.nio.file.Path;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -76,6 +77,20 @@ public class RepositoryController {
         Repository repository = repositoryRepository.findById(id)
                 .orElseThrow(() -> new RepositoryNotFoundException(id));
         return ResponseEntity.ok(toResponse(repository));
+    }
+
+    /**
+     * Repository list for the Week 6 minimal UI's landing screen (design doc
+     * week6-minimal-ui.md §2 "신규 백엔드: GET /repositories 1개만 추가"). Plain
+     * {@code findAll()} -- no pagination, no new query method, no LLM call; safe at v0's
+     * single-developer repo-count scale (see design doc §4 risk table).
+     */
+    @GetMapping
+    public ResponseEntity<List<RepositoryResponse>> list() {
+        List<RepositoryResponse> repositories = repositoryRepository.findAll().stream()
+                .map(RepositoryController::toResponse)
+                .toList();
+        return ResponseEntity.ok(repositories);
     }
 
     private static boolean hasText(String value) {

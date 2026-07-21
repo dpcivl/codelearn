@@ -1,0 +1,90 @@
+/* Global CSS variables + reset -- deliberately plain CSS, no framework (design doc
+   week6-frontend-react.md §②-2 "Tailwind/컴포넌트 라이브러리 기각"). Per-component styles
+   live in *.module.css files next to their component. */
+
+:root {
+  --color-bg: #fafafa;
+  --color-surface: #ffffff;
+  --color-text: #1f2328;
+  --color-text-muted: #57606a;
+  --color-border: #d0d7de;
+  --color-accent: #2563eb;
+  --color-accent-hover: #1d4ed8;
+  --color-danger: #b91c1c;
+  --color-danger-bg: #fef2f2;
+  --color-danger-border: #fecaca;
+  --color-warning-bg: #fffbeb;
+  --color-warning-border: #fde68a;
+  --color-warning-text: #92400e;
+
+  --status-ready: #15803d;
+  --status-ready-bg: #dcfce7;
+  --status-indexing: #a16207;
+  --status-indexing-bg: #fef9c3;
+  --status-failed: #b91c1c;
+  --status-failed-bg: #fee2e2;
+
+  --radius: 6px;
+  --font-sans: system-ui, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #0d1117;
+    --color-surface: #161b22;
+    --color-text: #e6edf3;
+    --color-text-muted: #8b949e;
+    --color-border: #30363d;
+    --color-accent: #58a6ff;
+    --color-accent-hover: #79c0ff;
+    --color-danger: #f85149;
+    --color-danger-bg: #2d1214;
+    --color-danger-border: #6e2c2c;
+    --color-warning-bg: #2b2210;
+    --color-warning-border: #6b5410;
+    --color-warning-text: #eac54f;
+
+    --status-ready: #3fb950;
+    --status-ready-bg: #0f2b17;
+    --status-indexing: #d29922;
+    --status-indexing-bg: #2b2210;
+    --status-failed: #f85149;
+    --status-failed-bg: #2d1214;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+button {
+  font-family: inherit;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+a {
+  color: var(--color-accent);
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid var(--color-border);
+}

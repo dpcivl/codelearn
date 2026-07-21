@@ -14,7 +14,7 @@
 Non-goals (v0에서 절대 안 만듦 — 시키지 않아도 만들지 말 것)
 - 깃허브 OAuth / 멀티유저 / private 레포 / 남의 레포 → v1
 - 복습·문제 출제 → v1
-- 화려한 UI → 최소 REST + 텍스트 확인만
+- UI: React SPA(Vite, 단일 배포물로 Spring Boot가 서빙) — 여전히 개발자 도구 수준. 디자인 시스템·인증·i18n·페이지네이션 등은 non-goal (`docs/design/week6-frontend-react.md`)
 - "코드 유출 0" 보장 → 불가능. 대신 원본 미보존·전송 최소화만 (SPEC 참조)
 
 ## 2. Hard Rules (어기면 안 됨)

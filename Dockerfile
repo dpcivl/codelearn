@@ -3,6 +3,18 @@
 # baked into either stage -- API keys/DB password are injected at container run time via
 # env vars (docker-compose.prod.yml `env_file: .env`), never via ARG/ENV here.
 
+# ---- Frontend build stage ---------------------------------------------------
+# React/Vite build (design doc week6-frontend-react.md §②-3-D). Kept as its own stage,
+# separate from the JDK `build` stage below -- Node is NEVER installed into the `build`
+# stage, and the final `runtime` stage doesn't even see this stage's base image. Only
+# the built static files (`dist/`) cross the stage boundary via `COPY --from=`.
+FROM node:20-alpine AS frontend-build
+WORKDIR /workspace/frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
 # ---- Build stage -----------------------------------------------------------
 # Uses the Gradle wrapper (not a pinned `gradle:` image) so the exact Gradle version this
 # repo already commits to (gradle/wrapper/gradle-wrapper.properties) is what builds the
@@ -17,11 +29,17 @@ COPY gradle ./gradle
 RUN chmod +x gradlew
 COPY src ./src
 
+# Pre-built frontend output, placed exactly where build.gradle.kts's `buildFrontend` task
+# would have put it itself (`static/` nesting matters -- see that task's comment) --
+# `-PskipFrontendNpm=true` below tells Gradle not to re-run npm (this JDK-only stage has
+# no Node anyway, design doc §②-3-D).
+COPY --from=frontend-build /workspace/frontend/dist ./build/frontend-dist/static
+
 # -x test: this stage's only job is producing the jar. The test suite already gates
 # every commit via the existing `ci.yml` workflow -- re-running it inside the image build
 # would duplicate that gate, not add a new one, and slows down every image build/publish.
 # --no-daemon: don't leave a background Gradle daemon running in this throwaway container.
-RUN ./gradlew bootJar --no-daemon -x test
+RUN ./gradlew bootJar --no-daemon -x test -PskipFrontendNpm=true
 
 # ---- Runtime stage -----------------------------------------------------------
 # JRE only (no JDK/Gradle shipped) -- smaller image, smaller attack surface (design §2.b).

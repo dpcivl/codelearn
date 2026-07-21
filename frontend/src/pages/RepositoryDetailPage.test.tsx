@@ -1,0 +1,303 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RepositoryDetailPage } from './RepositoryDetailPage';
+import * as repositoriesApi from '../api/repositories';
+import * as materialsApi from '../api/materials';
+import * as costApi from '../api/cost';
+import type { CostReportResponse, RepositoryResponse } from '../api/types';
+
+// Gap-closing tests (qa-tester, Week 6 audit). This page had NO test file at all before
+// this audit, despite being the one screen that actually contains the design's riskiest
+// piece of logic -- status polling with cleanup (design doc §④ risk table) -- and a
+// second cost-trigger ConfirmDialog gate (material generation) that was never verified
+// beyond the registration-form gate in RepositoryListPage.test.tsx.
+
+function renderDetail(id = 7) {
+  return render(
+    <MemoryRouter initialEntries={[`/repositories/${id}`]}>
+      <Routes>
+        <Route path="/repositories/:repositoryId" element={<RepositoryDetailPage />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+const readyCost: CostReportResponse = {
+  repositoryId: 7,
+  repositoryCount: null,
+  totalCalls: 3,
+  totalEstimatedCostUsd: 0.015,
+  unpricedCallCount: 0,
+  byPurpose: [],
+  byModel: [],
+  indexing: { purposes: ['INDEXING'], calls: 1, costUsd: 0.01 },
+  generation: { purposes: ['GENERATION'], calls: 2, costUsd: 0.005 },
+  materialCount: 1,
+  avgGenerationCostPerMaterialUsd: 0.0025,
+};
+
+function repo(status: RepositoryResponse['status'], overrides: Partial<RepositoryResponse> = {}): RepositoryResponse {
+  return { id: 7, identifier: 'octocat/hello-world', status, lastIndexedAt: null, ...overrides };
+}
+
+describe('RepositoryDetailPage', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('renders loading indicators for repo/materials/cost before any request resolves', () => {
+    vi.spyOn(repositoriesApi, 'getRepository').mockReturnValue(new Promise(() => {}));
+    vi.spyOn(materialsApi, 'listMaterials').mockReturnValue(new Promise(() => {}));
+    vi.spyOn(costApi, 'getRepositoryCost').mockReturnValue(new Promise(() => {}));
+
+    renderDetail();
+
+    expect(screen.getAllByText('불러오는 중...').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('renders an error message when the repository fetch fails, independent of materials/cost', async () => {
+    vi.spyOn(repositoriesApi, 'getRepository').mockRejectedValue(new Error('레포를 찾을 수 없습니다'));
+    vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+    vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+    renderDetail();
+
+    expect(await screen.findByText(/오류: 레포를 찾을 수 없습니다/)).toBeInTheDocument();
+  });
+
+  it('renders an empty-state message when the repository has no materials yet', async () => {
+    vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+    vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+    vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+    renderDetail();
+
+    expect(await screen.findByText('아직 생성된 학습자료가 없습니다.')).toBeInTheDocument();
+  });
+
+  it('renders an error message for the cost card independently when the cost request fails', async () => {
+    vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+    vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+    vi.spyOn(costApi, 'getRepositoryCost').mockRejectedValue(new Error('비용 조회 실패'));
+
+    renderDetail();
+
+    expect(await screen.findByText(/오류: 비용 조회 실패/)).toBeInTheDocument();
+  });
+
+  it('renders a malformed route (non-numeric id) as an explicit error message, without firing any network request', async () => {
+    // Same guard-order fix as MaterialDetailPage: the three fetchers must short-circuit
+    // *before* calling their API functions when the route id fails to parse, otherwise a
+    // bad deep link (e.g. `/repositories/abc`) fires three wasted `*(NaN)` requests.
+    const getRepoSpy = vi.spyOn(repositoriesApi, 'getRepository').mockRejectedValue(new Error('unused'));
+    const listMaterialsSpy = vi.spyOn(materialsApi, 'listMaterials').mockRejectedValue(new Error('unused'));
+    const getCostSpy = vi.spyOn(costApi, 'getRepositoryCost').mockRejectedValue(new Error('unused'));
+
+    render(
+      <MemoryRouter initialEntries={['/repositories/abc']}>
+        <Routes>
+          <Route path="/repositories/:repositoryId" element={<RepositoryDetailPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText('오류: 잘못된 레포 ID입니다.')).toBeInTheDocument();
+    expect(getRepoSpy).not.toHaveBeenCalled();
+    expect(listMaterialsSpy).not.toHaveBeenCalled();
+    expect(getCostSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      await Promise.resolve();
+    });
+  });
+
+  it('renders script-like repository identifiers as plain text, not executable markup (XSS check)', async () => {
+    vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(
+      repo('READY', { identifier: '<img src=x onerror=alert(1)>' }),
+    );
+    vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+    vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+    renderDetail();
+
+    expect(await screen.findByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
+    expect(document.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('disables the "생성" button while the repository is not READY, and enables it once READY', async () => {
+    vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+    vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+    vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+    renderDetail();
+
+    const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
+    expect(button).toBeDisabled();
+    expect(screen.getByText('레포가 READY 상태여야 학습자료를 생성할 수 있습니다.')).toBeInTheDocument();
+  });
+
+  describe('material-generation confirm gate', () => {
+    async function openFilledForm() {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
+      expect(button).not.toBeDisabled();
+
+      fireEvent.change(screen.getByLabelText('section'), { target: { value: '1장 개요' } });
+      return button;
+    }
+
+    it('does not call generateMaterial just from submitting the form -- shows the confirm dialog first', async () => {
+      const generateSpy = vi.spyOn(materialsApi, 'generateMaterial');
+      const button = await openFilledForm();
+
+      fireEvent.click(button);
+
+      expect(await screen.findByText('학습자료 생성 확인')).toBeInTheDocument();
+      expect(generateSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not call generateMaterial when the confirm dialog is cancelled', async () => {
+      const generateSpy = vi.spyOn(materialsApi, 'generateMaterial');
+      const button = await openFilledForm();
+      fireEvent.click(button);
+      const dialog = await screen.findByRole('alertdialog');
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '취소' }));
+
+      expect(screen.queryByText('학습자료 생성 확인')).not.toBeInTheDocument();
+      expect(generateSpy).not.toHaveBeenCalled();
+    });
+
+    it('calls generateMaterial only after the confirm dialog is confirmed, with the trimmed section', async () => {
+      const generateSpy = vi.spyOn(materialsApi, 'generateMaterial').mockResolvedValue({
+        id: 99,
+        section: '1장 개요',
+        materialType: null,
+        content: '...',
+        model: 'claude-sonnet',
+        createdAt: '2026-01-01T00:00:00Z',
+      });
+      const button = await openFilledForm();
+      fireEvent.click(button);
+      const dialog = await screen.findByRole('alertdialog');
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '생성 (실비용 발생)' }));
+
+      await waitFor(() => expect(generateSpy).toHaveBeenCalledTimes(1));
+      expect(generateSpy).toHaveBeenCalledWith(7, { section: '1장 개요', materialType: undefined });
+    });
+  });
+
+  describe('status polling', () => {
+    it('polls GET /repositories/{id} every 4s while INDEXING, and stops once the status reaches READY', async () => {
+      vi.useFakeTimers();
+      const getRepoSpy = vi
+        .spyOn(repositoriesApi, 'getRepository')
+        .mockResolvedValueOnce(repo('INDEXING'))
+        .mockResolvedValueOnce(repo('INDEXING'))
+        .mockResolvedValue(repo('READY', { lastIndexedAt: '2026-01-01T00:00:00Z' }));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(3);
+      // Use a synchronous query, not findByText/waitFor: those poll via real setTimeout
+      // internally, which deadlocks while fake timers are active and nothing is
+      // advancing them. The preceding `act` has already flushed the re-render.
+      expect(screen.getByText('READY')).toBeInTheDocument();
+
+      // Status is now READY -- further ticks must NOT trigger additional polls.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(3);
+    });
+
+    it('never polls at all when the repository is already READY on first load', async () => {
+      vi.useFakeTimers();
+      const getRepoSpy = vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops polling on FAILED status too, not only READY', async () => {
+      vi.useFakeTimers();
+      const getRepoSpy = vi
+        .spyOn(repositoriesApi, 'getRepository')
+        .mockResolvedValueOnce(repo('INDEXING'))
+        .mockResolvedValue(repo('FAILED'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(2);
+      // See the READY test above for why this is a synchronous query under fake timers.
+      expect(screen.getByText('FAILED')).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('clears the polling interval on unmount so navigating away does not keep firing requests', async () => {
+      vi.useFakeTimers();
+      const getRepoSpy = vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      const { unmount } = renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(1);
+
+      unmount();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60000);
+      });
+      expect(getRepoSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+});
