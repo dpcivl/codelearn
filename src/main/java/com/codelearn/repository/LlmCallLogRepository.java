@@ -1,7 +1,9 @@
 package com.codelearn.repository;
 
 import com.codelearn.domain.LlmCallLog;
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -41,4 +43,16 @@ public interface LlmCallLogRepository extends JpaRepository<LlmCallLog, Long> {
             ORDER BY l.model
             """)
     List<ModelCostAggregate> aggregateByModel(@Param("repositoryId") Long repositoryId);
+
+    /**
+     * Week 6 progress endpoint's {@code lastActivityAt} heartbeat (design doc
+     * week6-indexing-status.md §②B) — the most recent LLM call for this repository,
+     * across every purpose. {@code idx_llm_call_log_repo_created} is
+     * {@code (repository_id, created_at)}, an exact match for this query. {@code Optional}
+     * (not a bare nullable return) because Spring Data JPA's scalar {@code MAX(...)}
+     * already comes back as {@code null} when there are zero matching rows — wrapping it
+     * makes that "no calls logged yet" case explicit at the call site.
+     */
+    @Query("SELECT MAX(l.createdAt) FROM LlmCallLog l WHERE l.repository.id = :repositoryId")
+    Optional<OffsetDateTime> findMaxCreatedAtByRepositoryId(@Param("repositoryId") Long repositoryId);
 }

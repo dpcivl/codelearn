@@ -142,6 +142,47 @@ class CodeChunkRepositoryTest {
                 .containsExactlyInAnyOrder(tiedA.getId(), tiedB.getId(), tiedC.getId());
     }
 
+    // --- Week 6 progress endpoint: countByRepositoryId / countEmbeddedByRepositoryId
+    // (design doc week6-indexing-status.md §⑥.3) ---
+
+    @Test
+    void countByRepositoryIdCountsAllChunksRegardlessOfEmbeddingState() {
+        Repository repository = newRepository("count-total");
+        SourceFile sourceFile = newSourceFile(repository, "Counted.java");
+        saveChunk(sourceFile, "embedded", axisVector(0, 1f));
+        CodeChunk pending = new CodeChunk(sourceFile, "no-embedding-yet", "pending", 1, 1);
+        codeChunkRepository.save(pending);
+
+        long total = codeChunkRepository.countByRepositoryId(repository.getId());
+
+        assertThat(total).isEqualTo(2);
+    }
+
+    @Test
+    void countEmbeddedByRepositoryIdCountsOnlyChunksWithAnEmbedding() {
+        Repository repository = newRepository("count-embedded");
+        SourceFile sourceFile = newSourceFile(repository, "Embedded.java");
+        saveChunk(sourceFile, "embedded", axisVector(0, 1f));
+        CodeChunk pending = new CodeChunk(sourceFile, "no-embedding-yet", "pending", 1, 1);
+        codeChunkRepository.save(pending);
+
+        long embedded = codeChunkRepository.countEmbeddedByRepositoryId(repository.getId());
+
+        assertThat(embedded).isEqualTo(1);
+    }
+
+    @Test
+    void countMethodsExcludeOtherRepositoriesAndReturnZeroWhenEmpty() {
+        Repository repositoryA = newRepository("count-isolation-a");
+        Repository repositoryB = newRepository("count-isolation-b");
+        SourceFile fileB = newSourceFile(repositoryB, "Other.java");
+        saveChunk(fileB, "belongs-to-b", axisVector(0, 1f));
+
+        assertThat(codeChunkRepository.countByRepositoryId(repositoryA.getId())).isZero();
+        assertThat(codeChunkRepository.countEmbeddedByRepositoryId(repositoryA.getId())).isZero();
+        assertThat(codeChunkRepository.countByRepositoryId(repositoryB.getId())).isEqualTo(1);
+    }
+
     private Repository newRepository(String identifierSuffix) {
         return repositoryRepository.save(
                 new Repository("local:codechunk-repo-test-" + identifierSuffix + "-" + System.nanoTime(),

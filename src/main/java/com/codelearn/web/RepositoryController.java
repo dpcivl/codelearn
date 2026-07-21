@@ -6,11 +6,13 @@ import com.codelearn.indexing.GitCloneSource;
 import com.codelearn.indexing.LocalPathSource;
 import com.codelearn.indexing.RepositorySource;
 import com.codelearn.repository.RepositoryRepository;
+import com.codelearn.service.IndexingProgressService;
 import com.codelearn.service.IndexingTriggerService;
 import com.codelearn.service.LocalSourceProperties;
 import com.codelearn.service.RepoFeatureService;
 import com.codelearn.service.RepositoryNotFoundException;
 import com.codelearn.web.dto.FeatureSectionResponse;
+import com.codelearn.web.dto.IndexingProgressResponse;
 import com.codelearn.web.dto.RepositoryCreateRequest;
 import com.codelearn.web.dto.RepositoryResponse;
 import com.codelearn.web.dto.RepositorySourceType;
@@ -39,15 +41,18 @@ public class RepositoryController {
     private final RepositoryRepository repositoryRepository;
     private final LocalSourceProperties localSourceProperties;
     private final RepoFeatureService repoFeatureService;
+    private final IndexingProgressService indexingProgressService;
 
     public RepositoryController(IndexingTriggerService indexingTriggerService,
                                  RepositoryRepository repositoryRepository,
                                  LocalSourceProperties localSourceProperties,
-                                 RepoFeatureService repoFeatureService) {
+                                 RepoFeatureService repoFeatureService,
+                                 IndexingProgressService indexingProgressService) {
         this.indexingTriggerService = indexingTriggerService;
         this.repositoryRepository = repositoryRepository;
         this.localSourceProperties = localSourceProperties;
         this.repoFeatureService = repoFeatureService;
+        this.indexingProgressService = indexingProgressService;
     }
 
     @PostMapping
@@ -106,6 +111,18 @@ public class RepositoryController {
     }
 
     /**
+     * INDEXING-progress heartbeat (design doc week6-indexing-status.md §②B) — read-only
+     * counter/heartbeat aggregation, deliberately kept separate from {@code GET
+     * /repositories/{id}} (see {@link IndexingProgressService} Javadoc for the cost
+     * rationale). Not found -> the same {@code RepositoryNotFoundException} (404) as every
+     * other by-id lookup on this controller.
+     */
+    @GetMapping("/{id}/progress")
+    public ResponseEntity<IndexingProgressResponse> progress(@PathVariable Long id) {
+        return ResponseEntity.ok(indexingProgressService.buildProgress(id));
+    }
+
+    /**
      * Repository list for the Week 6 minimal UI's landing screen (design doc
      * week6-minimal-ui.md §2 "신규 백엔드: GET /repositories 1개만 추가"). Plain
      * {@code findAll()} -- no pagination, no new query method, no LLM call; safe at v0's
@@ -126,6 +143,6 @@ public class RepositoryController {
     private static RepositoryResponse toResponse(Repository repository) {
         return new RepositoryResponse(
                 repository.getId(), repository.getIdentifier(),
-                repository.getStatus().name(), repository.getLastIndexedAt());
+                repository.getStatus().name(), repository.getLastIndexedAt(), repository.getErrorMessage());
     }
 }

@@ -170,6 +170,47 @@ class LlmCallLogRepositoryTest {
         assertThat(result.get(0).costUsd()).isEqualByComparingTo("0.500000");
     }
 
+    // --- Week 6 progress endpoint: findMaxCreatedAtByRepositoryId (design doc
+    // week6-indexing-status.md §⑥.3) ---
+
+    @Test
+    void findMaxCreatedAtByRepositoryIdReturnsEmptyWhenNoCallsAreLogged() {
+        Repository repository = newRepository("heartbeat-empty");
+
+        java.util.Optional<java.time.OffsetDateTime> result =
+                llmCallLogRepository.findMaxCreatedAtByRepositoryId(repository.getId());
+
+        assertThat(result).isEmpty();
+    }
+
+    @Test
+    void findMaxCreatedAtByRepositoryIdReturnsTheLatestTimestampAcrossPurposes() {
+        Repository repository = newRepository("heartbeat-latest");
+        save(repository, "claude-haiku-4-5-20251001", 100, 20, "1.000000", "FILE_SUMMARY");
+        save(repository, "voyage-code-3", 50, null, null, "EMBEDDING");
+
+        java.util.Optional<java.time.OffsetDateTime> result =
+                llmCallLogRepository.findMaxCreatedAtByRepositoryId(repository.getId());
+
+        // Both rows are written in this test method a moment apart -- just prove a
+        // non-empty, recent value comes back (created_at is DB-assigned, not settable
+        // from this fixture), not an exact timestamp.
+        assertThat(result).isPresent();
+        assertThat(result.get()).isAfter(java.time.OffsetDateTime.now().minusMinutes(1));
+    }
+
+    @Test
+    void findMaxCreatedAtByRepositoryIdExcludesOtherRepositories() {
+        Repository repositoryA = newRepository("heartbeat-scope-a");
+        Repository repositoryB = newRepository("heartbeat-scope-b");
+        save(repositoryB, "claude-haiku-4-5-20251001", 100, 20, "1.000000", "FILE_SUMMARY");
+
+        java.util.Optional<java.time.OffsetDateTime> result =
+                llmCallLogRepository.findMaxCreatedAtByRepositoryId(repositoryA.getId());
+
+        assertThat(result).isEmpty();
+    }
+
     private Repository newRepository(String identifierSuffix) {
         return repositoryRepository.save(new Repository(
                 "local:llm-call-log-repo-test-" + identifierSuffix + "-" + System.nanoTime(), RepositoryStatus.READY));

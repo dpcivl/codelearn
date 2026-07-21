@@ -110,6 +110,12 @@ public class IndexingService {
         Repository repository = repositoryRepository.findByIdentifier(identifier)
                 .orElseGet(() -> repositoryRepository.save(new Repository(identifier, RepositoryStatus.PENDING)));
         repository.setStatus(RepositoryStatus.INDEXING);
+        // Week 6 (design doc week6-indexing-status.md §②A): redundant with
+        // IndexingReservationWriter.reserve()'s own clear for the normal REST-triggered
+        // path, but this method is also called directly by tests/non-REST callers that
+        // skip that writer -- clearing here too keeps a stale FAILED reason from
+        // surviving into a run that goes on to succeed.
+        repository.setErrorMessage(null);
         repository = repositoryRepository.save(repository);
 
         int processed = 0;
@@ -157,7 +163,16 @@ public class IndexingService {
             repositoryRepository.save(repository);
         } catch (Exception pipelineFailure) {
             repository.setStatus(RepositoryStatus.FAILED);
+            // Week 6 (design doc week6-indexing-status.md §②A): a fixed, pre-sanitized
+            // reason for the API/DB -- the original exception (which may contain server
+            // temp-directory paths, see IndexingFailureMessages' Javadoc) is deliberately
+            // NOT stored here, only logged below in full.
+            repository.setErrorMessage(IndexingFailureMessages.forFailure(pipelineFailure));
             repositoryRepository.save(repository);
+            // Original exception is logged in full by the caller (AsyncIndexingRunner /
+            // any test driving this synchronously) -- not duplicated here; only the
+            // sanitized errorMessage above goes to the DB/API (design §②A's "정제된 사유는
+            // DB/API, 원본 스택은 서버 로그" split).
             throw new IndexingException("Indexing failed for repository '" + identifier + "'", pipelineFailure);
         }
 

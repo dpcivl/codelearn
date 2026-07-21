@@ -78,7 +78,7 @@
 
 ## Week 6에서 나온 후속(비차단) — `docs/design/week6-cost-report.md`
 
-- **[Phase 1] 인증 붙을 때 `GET /reports/cost`·`GET /repositories/{id}/cost`·`GET /repositories/{id}/sections`도 함께 잠글 것** — v0는 인증이 전혀 없어(단일 신뢰 사용자 전제) 이 엔드포인트들이 인터넷에 공개된 누구나 호출 가능하고, 토큰 사용량·추정 비용·(이제 기능 라벨까지 포함하는) 코드베이스 구조 정보라는 사업적으로 민감할 수 있는 정보를 노출한다. 이미 `GET /repositories/{id}/materials/{id}`(학습자료 본문 전체)가 같은 이유로 무인증 공개돼 있어 새로운 카테고리의 노출은 아니지만(design week6-cost-report.md §④; `sections`의 노출 판단은 원래 week6-generation-ux.md에서 내려졌고 `docs/reviews/week6-generation-ux.md` §3이 재확인함 — week6-feature-sections.md는 응답 형태[모듈 경로 → 기능 라벨]만 바꿨을 뿐 이 판단 자체를 재론하지 않음), Phase 1에서 GitHub OAuth/멀티유저 인증을 붙일 때 다른 컨트롤러들과 함께 이 세 엔드포인트를 모두 잠글 것. (`GET /repositories/{id}/sections`는 week6-generation-ux.md 슬라이스에서 처음 노출되고 week6-feature-sections.md에서 응답 형태만 바뀌었을 뿐 이 판단은 그대로 유지됨 — 이 항목이 여기 함께 묶여 있지 않으면 Phase 1 인증 작업 시 빠뜨릴 실질 위험이 있었음, `docs/reviews/week6-generation-ux.md` §5-1 지적.)
+- **[Phase 1] 인증 붙을 때 `GET /reports/cost`·`GET /repositories/{id}/cost`·`GET /repositories/{id}/sections`·`GET /repositories/{id}/progress`도 함께 잠글 것** — v0는 인증이 전혀 없어(단일 신뢰 사용자 전제) 이 엔드포인트들이 인터넷에 공개된 누구나 호출 가능하고, 토큰 사용량·추정 비용·(이제 기능 라벨까지 포함하는) 코드베이스 구조 정보라는 사업적으로 민감할 수 있는 정보를 노출한다. 이미 `GET /repositories/{id}/materials/{id}`(학습자료 본문 전체)가 같은 이유로 무인증 공개돼 있어 새로운 카테고리의 노출은 아니지만(design week6-cost-report.md §④; `sections`의 노출 판단은 원래 week6-generation-ux.md에서 내려졌고 `docs/reviews/week6-generation-ux.md` §3이 재확인함 — week6-feature-sections.md는 응답 형태[모듈 경로 → 기능 라벨]만 바꿨을 뿐 이 판단 자체를 재론하지 않음; `progress`는 week6-indexing-status.md §④가 같은 논리로 신규 카테고리가 아니라고 판단하며 이 항목에 함께 묶기로 명시함), Phase 1에서 GitHub OAuth/멀티유저 인증을 붙일 때 다른 컨트롤러들과 함께 이 네 엔드포인트를 모두 잠글 것. (`GET /repositories/{id}/sections`는 week6-generation-ux.md 슬라이스에서 처음 노출되고 week6-feature-sections.md에서 응답 형태만 바뀌었을 뿐 이 판단은 그대로 유지됨 — 이 항목이 여기 함께 묶여 있지 않으면 Phase 1 인증 작업 시 빠뜨릴 실질 위험이 있었음, `docs/reviews/week6-generation-ux.md` §5-1 지적.)
 - **[정리] `purpose` 문자열 리터럴 기반 분류를 enum 또는 상수 참조로 묶기** — `CostReportService`의 `INDEXING_PURPOSES`/`GENERATION_PURPOSES`가 `Set<String>`이라 향후 새 purpose 추가나 기존 리터럴 오타에 대해 컴파일 타임 보증이 없다(design §③.5에서 이미 인지·기각한 트레이드오프, "미분류 purpose는 조용히 두 버킷에서만 빠지고 죽지 않는다"를 테스트로 커버해 지금 당장 위험하진 않음). 리포트뿐 아니라 4개 writer 클래스(`FileIndexWriter`, `HierarchicalSummaryIndexWriter` ×2, `EmbeddingIndexWriter`, `MaterialWriter` ×2)의 리터럴도 함께 건드리는 리팩터링이라 별도 슬라이스로. *(리뷰 미약 #1)*
 - **[정리] `@PathVariable Long id` 비숫자 입력 시 500 → 400 매핑** — `RepositoryController.get`과 `CostReportController`의 `/repositories/{id}/cost`가 공유하는 기존 갭. `ApiExceptionHandler`에 `MethodArgumentTypeMismatchException` 핸들러를 추가하는 작은 별도 슬라이스로 한 번에 처리 가능. *(리뷰 미약 #3)*
 - **[테스트 인프라] 테스트 병렬화를 켤 경우 `LlmCallLogRepositoryTest`의 `System.nanoTime()` 라벨 격리 재검증** — 전역(레포 스코프 없는) 집계 테스트들은 다른 테스트가 같은 GROUP BY 키를 오염시키지 않도록 purpose/model 라벨에 `System.nanoTime()` 접미사를 붙여 격리한다(현재는 단일 스레드 실행 전제로 충분). Gradle 테스트 병렬 실행(`maxParallelForks` 등)을 켜는 시점엔 동시 실행 스레드 간 `nanoTime()` 충돌 가능성이 이론상 없는지, 또는 더 강한 격리(예: `UUID`)가 필요한지 다시 확인할 것. (qa-tester 감사 지적)
@@ -114,6 +114,12 @@
   구성하기 전이라 입력 토큰 수를 정확히 알 수 없다는 난점이 있다(RAG로 끌어올 청크 수·크기가 요청 시점까지 미정) —
   근사치(예: 과거 유사 요청 평균, 또는 상한 캡 기준 최악 추정)로 시작하는 접근 검토 필요. 신규 LLM 호출은 아니지만
   (순수 추정 로직), UX·계산 방식 설계가 필요해 이번 세션엔 착수하지 않고 park만 함(사용자 제안, 2026-07-21).
+
+## Week 6에서 나온 후속(비차단) — `docs/design/week6-indexing-status.md`
+
+- **[정리] `RepositoryListPage` FAILED 행 1줄 요약 미구현** — 설계 §②C에서 "선택 사항으로 권고"라 명시했고, 이번 슬라이스는 상세 페이지(`RepositoryDetailPage`)의 `ErrorState` 표시만 구현했다. 목록 화면(현재 3컬럼 표)에서 FAILED 행에 `errorMessage` 1줄 요약(ellipsis 처리, 클릭 시 상세 페이지에서 전문 확인)을 얹는 건 곁다리 개선으로 남겨둠 — 실사용에서 목록만 보고 실패 사유를 못 봐 불편하다는 관찰이 나오면 별도 슬라이스로 착수.
+- **[정리] 상시(always-on) JaCoCo 커버리지 태스크 부재** — 이번 슬라이스(및 그 이전부터)까지 커버리지는 QA 감사가 수동으로 짚어주는 방식에 의존하고 있고, `./gradlew test`에 커버리지 리포트를 자동으로 붙이는 JaCoCo 플러그인은 아직 없다(신규 Gradle 플러그인 추가라 CLAUDE.md §2 "새 의존성 추가 전 물어볼 것"에 해당, 사용자 승인 필요). 슬라이스 수가 늘어나며 회귀 커버리지 갭이 반복 발견되면 도입 검토.
+- **[미약]** `RepositoryDetailPage`의 상태 폴링(`repoState`)과 진행률 폴링(`progressState`)은 각각 독립된 `usePolling`/`setInterval`이라, `progressState`의 인터벌이 `isPolling`이 `false→true`로 바뀐 시점(즉 `repoState`가 첫 응답을 받은 후)에야 시작돼 두 틱 사이에 약간의 위상차가 생길 수 있다. 기능적으로는 문제없음(둘 다 계속 4초 간격으로 폴링) — 설계가 이미 "폴링 부하 2배"를 인지·수용했으므로 이 위상차 자체는 결함이 아니라 참고 기록. (`docs/reviews/week6-indexing-status.md` §5 미약 #1)
 
 ## Week 6에서 나온 후속(비차단) — `docs/design/week6-material-display.md`
 

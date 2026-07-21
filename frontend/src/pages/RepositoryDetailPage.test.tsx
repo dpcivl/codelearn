@@ -6,7 +6,7 @@ import { RepositoryDetailPage } from './RepositoryDetailPage';
 import * as repositoriesApi from '../api/repositories';
 import * as materialsApi from '../api/materials';
 import * as costApi from '../api/cost';
-import type { CostReportResponse, RepositoryResponse } from '../api/types';
+import type { CostReportResponse, IndexingProgressResponse, RepositoryResponse } from '../api/types';
 
 // Gap-closing tests (qa-tester, Week 6 audit). This page had NO test file at all before
 // this audit, despite being the one screen that actually contains the design's riskiest
@@ -39,7 +39,21 @@ const readyCost: CostReportResponse = {
 };
 
 function repo(status: RepositoryResponse['status'], overrides: Partial<RepositoryResponse> = {}): RepositoryResponse {
-  return { id: 7, identifier: 'octocat/hello-world', status, lastIndexedAt: null, ...overrides };
+  return { id: 7, identifier: 'octocat/hello-world', status, lastIndexedAt: null, errorMessage: null, ...overrides };
+}
+
+function progress(overrides: Partial<IndexingProgressResponse> = {}): IndexingProgressResponse {
+  return {
+    repositoryId: 7,
+    status: 'INDEXING',
+    phase: 'SUMMARIZING',
+    filesCollected: 0,
+    filesSummarized: 0,
+    chunksTotal: 0,
+    chunksEmbedded: 0,
+    lastActivityAt: null,
+    ...overrides,
+  };
 }
 
 describe('RepositoryDetailPage', () => {
@@ -49,6 +63,11 @@ describe('RepositoryDetailPage', () => {
     // explicitly; every other test is unaffected (graceful degradation to free-text-only,
     // design doc week6-generation-ux.md §②A).
     vi.spyOn(repositoriesApi, 'getRepositorySections').mockResolvedValue([]);
+    // Default: a benign progress response. Only the polling-focused tests below care
+    // about its exact shape; every other test just needs this endpoint to resolve rather
+    // than hit a real, unmocked fetch() (the page calls it unconditionally while
+    // isPolling is true).
+    vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(progress());
   });
 
   afterEach(() => {
@@ -131,6 +150,169 @@ describe('RepositoryDetailPage', () => {
 
     expect(await screen.findByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
     expect(document.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  describe('FAILED status (design doc week6-indexing-status.md §②A)', () => {
+    it('renders the errorMessage via the reused ErrorState component when the repository is FAILED', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(
+        repo('FAILED', { errorMessage: 'Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)' }),
+      );
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+
+      expect(await screen.findByText(
+        '오류: Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)',
+      )).toBeInTheDocument();
+    });
+
+    it('falls back to a generic Korean message when errorMessage is null on a FAILED repository', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('FAILED', { errorMessage: null }));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+
+      expect(await screen.findByText('오류: 알 수 없는 오류로 인덱싱이 실패했습니다.')).toBeInTheDocument();
+    });
+
+    it('renders a script-like errorMessage as plain text, not executable markup (XSS check)', async () => {
+      // Gap-closing test (qa-tester, Week 6 audit): errorMessage is one of the fixed
+      // sanitized strings from IndexingFailureMessages today, but this endpoint is
+      // unauthenticated and the frontend contract makes no such guarantee -- prove the
+      // *rendering path* itself (JSX text interpolation inside ErrorState) is safe
+      // regardless of what the field actually contains, the same defense-in-depth already
+      // proven for `identifier` and section-candidate `label` above.
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(
+        repo('FAILED', { errorMessage: '<img src=x onerror=alert(1)>' }),
+      );
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+
+      expect(await screen.findByText('오류: <img src=x onerror=alert(1)>')).toBeInTheDocument();
+      expect(document.querySelectorAll('img')).toHaveLength(0);
+    });
+
+    it('does not poll getRepositoryProgress while FAILED', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('FAILED'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      const progressSpy = vi.spyOn(repositoriesApi, 'getRepositoryProgress');
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+
+      expect(progressSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('INDEXING progress/heartbeat (design doc week6-indexing-status.md §②C)', () => {
+    it('shows the file-summary/embedding counts and a spinner while INDEXING', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(
+        progress({ filesSummarized: 12, chunksTotal: 40, chunksEmbedded: 15 }),
+      );
+
+      renderDetail();
+
+      expect(await screen.findByText(/파일 요약 12개 완료 · 임베딩 15\/40/)).toBeInTheDocument();
+      expect(document.querySelector('[aria-hidden="true"]')).toBeInTheDocument();
+    });
+
+    it('shows "임베딩 대기 중" instead of "0/0" when no chunks exist yet', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(
+        progress({ filesSummarized: 0, chunksTotal: 0, chunksEmbedded: 0 }),
+      );
+
+      renderDetail();
+
+      expect(await screen.findByText(/파일 요약 0개 완료 · 임베딩 대기 중/)).toBeInTheDocument();
+    });
+
+    it('shows "아직 첫 LLM 호출 전" when lastActivityAt is null', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(progress({ lastActivityAt: null }));
+
+      renderDetail();
+
+      expect(await screen.findByText(/아직 첫 LLM 호출 전/)).toBeInTheDocument();
+    });
+
+    it('shows an elapsed-seconds heartbeat when lastActivityAt is present', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      const tenSecondsAgo = new Date(Date.now() - 10_000).toISOString();
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(
+        progress({ lastActivityAt: tenSecondsAgo }),
+      );
+
+      renderDetail();
+
+      expect(await screen.findByText(/마지막 활동: \d+초 전/)).toBeInTheDocument();
+    });
+
+    it('also polls getRepositoryProgress (and shows the spinner) while PENDING, not just INDEXING', async () => {
+      // Gap-closing test (qa-tester, Week 6 audit): `isPolling` (and thus both poll gates,
+      // §②C) is `status === 'PENDING' || status === 'INDEXING'`, but every other test in
+      // this describe block only ever used the INDEXING fixture -- the PENDING half of
+      // that OR was never actually exercised for the progress-polling behavior.
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('PENDING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      const progressSpy = vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(progress());
+
+      renderDetail();
+
+      await waitFor(() => expect(progressSpy).toHaveBeenCalledWith(7));
+      expect(document.querySelector('[aria-hidden="true"]')).toBeInTheDocument();
+    });
+
+    it('polls getRepositoryProgress on the same interval as the status poll, and stops once READY', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(repositoriesApi, 'getRepository')
+        .mockResolvedValueOnce(repo('INDEXING'))
+        .mockResolvedValue(repo('READY', { lastIndexedAt: '2026-01-01T00:00:00Z' }));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      const progressSpy = vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(progress());
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const callsAfterFirstLoad = progressSpy.mock.calls.length;
+      expect(callsAfterFirstLoad).toBeGreaterThan(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(progressSpy.mock.calls.length).toBeGreaterThan(callsAfterFirstLoad);
+
+      const callsAfterSecondTick = progressSpy.mock.calls.length;
+      // Status is now READY (mockResolvedValue default kicks in after the one-shot) --
+      // further ticks must not call getRepositoryProgress again.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+      expect(progressSpy.mock.calls.length).toBe(callsAfterSecondTick);
+    });
   });
 
   it('disables the "생성" button while the repository is not READY, and enables it once READY', async () => {

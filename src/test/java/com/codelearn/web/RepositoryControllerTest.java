@@ -19,10 +19,12 @@ import com.codelearn.indexing.LocalPathSource;
 import com.codelearn.indexing.RepositorySource;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.service.DuplicateIndexingException;
+import com.codelearn.service.IndexingProgressService;
 import com.codelearn.service.IndexingTriggerService;
 import com.codelearn.service.LocalSourceProperties;
 import com.codelearn.service.RepoFeatureService;
 import com.codelearn.service.RepositoryNotFoundException;
+import com.codelearn.web.dto.IndexingProgressResponse;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -63,6 +65,9 @@ class RepositoryControllerTest {
 
     @MockBean
     private RepoFeatureService repoFeatureService;
+
+    @MockBean
+    private IndexingProgressService indexingProgressService;
 
     // Default stub matching application.yml's local-dev defaults (enabled=true, no base
     // directory restriction) -- design §0.5's "existing LOCAL test stays green" claim
@@ -238,6 +243,73 @@ class RepositoryControllerTest {
                 .andExpect(status().isNotFound());
     }
 
+    // --- Week 6: errorMessage field (design doc week6-indexing-status.md §②A) ---
+
+    @Test
+    void getByIdOmitsErrorMessageWhenTheRepositoryIsNotFailed() throws Exception {
+        Repository repository = repositoryWithId(12L, "octocat/hello-world", RepositoryStatus.READY,
+                OffsetDateTime.parse("2026-01-01T00:00:00Z"));
+        when(repositoryRepository.findById(12L)).thenReturn(Optional.of(repository));
+
+        mockMvc.perform(get("/repositories/12"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.errorMessage").doesNotExist());
+    }
+
+    @Test
+    void getByIdIncludesTheSanitizedErrorMessageWhenTheRepositoryIsFailed() throws Exception {
+        Repository repository = repositoryWithId(13L, "octocat/hello-world", RepositoryStatus.FAILED, null);
+        repository.setErrorMessage("Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)");
+        when(repositoryRepository.findById(13L)).thenReturn(Optional.of(repository));
+
+        mockMvc.perform(get("/repositories/13"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("FAILED"))
+                .andExpect(jsonPath("$.errorMessage")
+                        .value("Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)"));
+    }
+
+    // --- Week 6: GET /repositories/{id}/progress (design doc week6-indexing-status.md §②B) ---
+
+    @Test
+    void progressReturns200WithTheServiceResponseBody() throws Exception {
+        IndexingProgressResponse response = new IndexingProgressResponse(
+                14L, "INDEXING", "EMBEDDING", 12L, 12L, 40L, 15L,
+                OffsetDateTime.parse("2026-07-21T10:00:00Z"));
+        when(indexingProgressService.buildProgress(14L)).thenReturn(response);
+
+        mockMvc.perform(get("/repositories/14/progress"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.repositoryId").value(14))
+                .andExpect(jsonPath("$.status").value("INDEXING"))
+                .andExpect(jsonPath("$.phase").value("EMBEDDING"))
+                .andExpect(jsonPath("$.filesCollected").value(12))
+                .andExpect(jsonPath("$.filesSummarized").value(12))
+                .andExpect(jsonPath("$.chunksTotal").value(40))
+                .andExpect(jsonPath("$.chunksEmbedded").value(15))
+                .andExpect(jsonPath("$.lastActivityAt").exists());
+    }
+
+    @Test
+    void progressReturns404WhenTheRepositoryDoesNotExist() throws Exception {
+        when(indexingProgressService.buildProgress(999L)).thenThrow(new RepositoryNotFoundException(999L));
+
+        mockMvc.perform(get("/repositories/999/progress"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void progressRendersANullPhaseAndNullLastActivityAtAsJsonNullNotAnError() throws Exception {
+        IndexingProgressResponse response = new IndexingProgressResponse(
+                15L, "READY", null, 5L, 5L, 10L, 10L, null);
+        when(indexingProgressService.buildProgress(15L)).thenReturn(response);
+
+        mockMvc.perform(get("/repositories/15/progress"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phase").doesNotExist())
+                .andExpect(jsonPath("$.lastActivityAt").doesNotExist());
+    }
+
     // --- Week 6: GET /repositories/{id}/sections (feature-based section suggestions,
     // design doc week6-feature-sections.md §②F) ---
     //
@@ -321,6 +393,27 @@ class RepositoryControllerTest {
                 .andExpect(jsonPath("$[1].id").value(2))
                 .andExpect(jsonPath("$[1].status").value("INDEXING"))
                 .andExpect(jsonPath("$[1].lastIndexedAt").doesNotExist());
+    }
+
+    // Gap-closing test added by qa-tester (Week 6 audit): the errorMessage field was only
+    // ever verified through GET /repositories/{id} (single-item path). The list endpoint
+    // shares the same `toResponse` mapper, but that is an implementation detail the tests
+    // themselves should not just assume -- prove the list serialization independently so a
+    // future refactor that gives list items a different (narrower) mapper is caught here.
+    @Test
+    void listIncludesTheSanitizedErrorMessageForAFailedRepository() throws Exception {
+        Repository failed = repositoryWithId(3L, "octocat/hello-world", RepositoryStatus.FAILED, null);
+        failed.setErrorMessage("Git 클론 시간 초과 — 저장소가 너무 크거나 네트워크가 느립니다");
+        Repository ready = repositoryWithId(4L, "other/repo", RepositoryStatus.READY,
+                OffsetDateTime.parse("2026-01-01T00:00:00Z"));
+        when(repositoryRepository.findAll()).thenReturn(java.util.List.of(failed, ready));
+
+        mockMvc.perform(get("/repositories"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("FAILED"))
+                .andExpect(jsonPath("$[0].errorMessage").value("Git 클론 시간 초과 — 저장소가 너무 크거나 네트워크가 느립니다"))
+                .andExpect(jsonPath("$[1].status").value("READY"))
+                .andExpect(jsonPath("$[1].errorMessage").doesNotExist());
     }
 
     // --- Week 6: React frontend served alongside the REST layer ---

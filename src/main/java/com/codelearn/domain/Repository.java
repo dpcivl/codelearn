@@ -30,6 +30,15 @@ public class Repository {
     @Column(name = "last_indexed_at")
     private OffsetDateTime lastIndexedAt;
 
+    // Week 6 indexing-status-transparency (V7 migration, design doc
+    // week6-indexing-status.md §②A): a short, pre-sanitized (never raw exception text --
+    // see service.IndexingFailureMessages) reason for the most recent FAILED indexing
+    // attempt. Null whenever status is not FAILED -- cleared on every reindex attempt
+    // (IndexingReservationWriter.reserve / IndexingService's own redundant flip) so a
+    // stale reason never survives past a subsequent successful run.
+    @Column(name = "error_message", length = 500)
+    private String errorMessage;
+
     // Week 3 hierarchical summary, repo level (design §2.e). 1:1 with this row, so it is
     // stored directly here rather than in a separate table (see design's rejected-table
     // rationale) — always null until the first successful repository-summary pass.
@@ -95,6 +104,14 @@ public class Repository {
 
     public void setLastIndexedAt(OffsetDateTime lastIndexedAt) {
         this.lastIndexedAt = lastIndexedAt;
+    }
+
+    public String getErrorMessage() {
+        return errorMessage;
+    }
+
+    public void setErrorMessage(String errorMessage) {
+        this.errorMessage = errorMessage;
     }
 
     public String getRepoSummaryText() {
