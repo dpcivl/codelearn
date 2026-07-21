@@ -95,7 +95,10 @@ class HaikuSummaryClientTest {
     }
 
     @Test
-    void throwsIllegalStateWhenContentArrayIsEmpty() {
+    void throwsLlmUpstreamExceptionWithUsageWhenContentArrayIsEmpty() {
+        // design doc indexing-failure-cost-accounting.md §②C-1: this call already succeeded
+        // and was billed, so that usage must not be discarded -- surfaced as
+        // LlmUpstreamException(purpose="FILE_SUMMARY_FAILED"), not a bare IllegalStateException.
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -107,8 +110,41 @@ class HaikuSummaryClientTest {
         HaikuSummaryClient client = new HaikuSummaryClient(builder, properties);
 
         assertThatThrownBy(() -> client.summarizeFile("Main.java", "java", "public class Main {}"))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Main.java");
+                .isInstanceOf(LlmUpstreamException.class)
+                .hasMessageContaining("Main.java")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("FILE_SUMMARY_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-3-5-haiku-20241022");
+                    assertThat(upstream.inputTokens()).isEqualTo(5);
+                    assertThat(upstream.outputTokens()).isEqualTo(0);
+                    assertThat(upstream.hasUsage()).isTrue();
+                });
+        server.verify();
+    }
+
+    @Test
+    void throwsLlmUpstreamExceptionWithNullUsageWhenTheResponseBodyItselfIsMissing() {
+        // response == null is the one case where genuinely nothing is known -- every usage
+        // field must stay null rather than NPE or fabricate a value (design §⑥).
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("null", MediaType.APPLICATION_JSON));
+
+        HaikuSummaryClient client = new HaikuSummaryClient(builder, properties);
+
+        assertThatThrownBy(() -> client.summarizeFile("Main.java", "java", "public class Main {}"))
+                .isInstanceOf(LlmUpstreamException.class)
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("FILE_SUMMARY_FAILED");
+                    assertThat(upstream.model()).isNull();
+                    assertThat(upstream.inputTokens()).isNull();
+                    assertThat(upstream.outputTokens()).isNull();
+                    assertThat(upstream.hasUsage()).isFalse();
+                });
         server.verify();
     }
 
@@ -173,9 +209,11 @@ class HaikuSummaryClientTest {
     }
 
     @Test
-    void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
+    void throwsLlmUpstreamExceptionWithUsageWhenNoBlockHasUsableTextContent() {
         // All blocks present but none usable as text (null text / non-"text" type) -- must
-        // surface as a clear IllegalStateException, never an NPE.
+        // surface as an LlmUpstreamException carrying whatever usage the response reported
+        // (design doc indexing-failure-cost-accounting.md §②C-1), never an NPE, never a
+        // bare IllegalStateException that would discard the already-billed usage.
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -194,9 +232,16 @@ class HaikuSummaryClientTest {
         HaikuSummaryClient client = new HaikuSummaryClient(builder, properties);
 
         assertThatThrownBy(() -> client.summarizeFile("Main.java", "java", "public class Main {}"))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(LlmUpstreamException.class)
                 .hasMessageContaining("no usable text content")
-                .hasMessageContaining("Main.java");
+                .hasMessageContaining("Main.java")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("FILE_SUMMARY_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-3-5-haiku-20241022");
+                    assertThat(upstream.inputTokens()).isEqualTo(123);
+                    assertThat(upstream.outputTokens()).isEqualTo(17);
+                });
         server.verify();
     }
 

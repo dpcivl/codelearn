@@ -424,6 +424,79 @@ class IndexingServiceTest {
                 .isEmpty();
         assertThat(fileSummaryRepository.findAll().stream()
                 .noneMatch(s -> s.getSummaryText().isBlank())).isTrue();
+
+        // design doc indexing-failure-cost-accounting.md §②D: the blank summary still cost
+        // real tokens (SummaryResult("   ", "haiku-test", 10, 5)) -- that usage must be
+        // recorded, not silently discarded, even though no file/summary row was written.
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "FILE_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getModel()).isEqualTo("haiku-test");
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(10);
+        assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(5);
+    }
+
+    @Test
+    void llmUpstreamExceptionWithUsageFromSummarizeFileIsRecordedAsAFailedFileSummaryCall(
+            @TempDir Path repoDir) throws Exception {
+        // Same scenario as blankSummaryIsTreatedAsAPerFileFailureAndDoesNotAbortTheRun, but
+        // the exception now comes directly from the client (e.g. HaikuSummaryClient's own
+        // "no usable text content" throw) instead of IndexingService's own blank-text check
+        // -- both must land in the same FILE_SUMMARY_FAILED bucket (design §④'s accepted
+        // "can't tell client vs. caller apart from the report" simplification).
+        copySampleRepo(repoDir);
+        when(summarizationClient.summarizeFile(eq("Calculator.java"), any(), anyString()))
+                .thenThrow(new com.codelearn.llm.LlmUpstreamException(
+                        "no usable text content", "FILE_SUMMARY_FAILED", "haiku-test", 42, 7));
+        when(summarizationClient.summarizeFile(argThatNotEquals("Calculator.java"), any(), anyString()))
+                .thenReturn(new SummaryResult("ok", "haiku-test", 10, 5));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        IndexingResult result = indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        assertThat(result.failed()).isEqualTo(1);
+        // Isolation, demonstrated with the real multi-file sample repo (not just a single
+        // file that happens to fail): the other SAMPLE_REPO_FILE_COUNT-1 files must still be
+        // processed and persisted normally in the same run (qa-tester audit item "격리 엣지").
+        assertThat(result.processed()).isEqualTo(SAMPLE_REPO_FILE_COUNT - 1);
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(sourceFileRepository.findByRepositoryIdAndPath(repository.getId(), "Calculator.java"))
+                .isEmpty();
+        assertThat(sourceFileRepository.findByRepositoryId(repository.getId()))
+                .hasSize(SAMPLE_REPO_FILE_COUNT - 1);
+
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "FILE_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(42);
+        assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(7);
+    }
+
+    @Test
+    void perFileFailureWithoutUsageStillRecordsNoFailedCallLog(@TempDir Path repoDir) throws Exception {
+        // Regression guard for perFileFailureIsSkippedWithoutFailingTheWholeRepository's
+        // RuntimeException(no usage) case -- must remain zero rows, not accidentally start
+        // logging a FILE_SUMMARY_FAILED row with fabricated/null usage.
+        copySampleRepo(repoDir);
+        when(summarizationClient.summarizeFile(eq("Calculator.java"), any(), anyString()))
+                .thenThrow(new RuntimeException("simulated LLM failure"));
+        when(summarizationClient.summarizeFile(argThatNotEquals("Calculator.java"), any(), anyString()))
+                .thenReturn(new SummaryResult("ok", "haiku-test", 10, 5));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "FILE_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).isEmpty();
     }
 
     // --- Gap-closing tests added by qa-tester ---
@@ -708,6 +781,16 @@ class IndexingServiceTest {
         assertThat(codeChunkRepository.findAll().stream()
                 .filter(c -> c.getSourceFile().getId().equals(goodFile.getId())))
                 .allSatisfy(c -> assertThat(c.getEmbedding()).hasSize(CodeChunk.EMBEDDING_DIM));
+
+        // design doc indexing-failure-cost-accounting.md §③-1: runEmbeddingBackfill's catch
+        // is deliberately NOT wired to any *_FAILED accounting (VoyageEmbeddingClient never
+        // throws LlmUpstreamException, out of scope for this slice) -- proves that decision
+        // doesn't silently create a dead branch that happens to fire anyway, and that no
+        // *_FAILED row of any purpose leaks out of an embedding-only failure.
+        assertThat(llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> l.getPurpose() != null && l.getPurpose().endsWith("_FAILED")))
+                .isEmpty();
     }
 
     @Test
@@ -797,6 +880,47 @@ class IndexingServiceTest {
                 .isEmpty();
         assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleB"))
                 .isPresent();
+
+        // Regression guard (design §③-2's "usage or nothing" rule): a RuntimeException with
+        // no usage must still leave zero MODULE_SUMMARY_FAILED rows.
+        assertThat(llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "MODULE_SUMMARY_FAILED".equals(l.getPurpose())))
+                .isEmpty();
+    }
+
+    @Test
+    void moduleSummaryFailureWithUsageIsRecordedAsAFailedModuleSummaryCall(@TempDir Path repoDir) throws Exception {
+        // design doc indexing-failure-cost-accounting.md §②E: a module-summary call that
+        // returned a response but with unusable content still consumed billed tokens.
+        stubSummaries();
+        Files.createDirectories(repoDir.resolve("moduleA"));
+        Files.createDirectories(repoDir.resolve("moduleB"));
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA {}\n");
+        Files.writeString(repoDir.resolve("moduleB/FileB.java"), "public class FileB {}\n");
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleA"), anyList()))
+                .thenThrow(new com.codelearn.llm.LlmUpstreamException(
+                        "no content", "MODULE_SUMMARY_FAILED", "haiku-test", 20, 0));
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleB"), anyList()))
+                .thenReturn(new SummaryResult("module B summary", "haiku-test", 10, 5));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleA"))
+                .isEmpty();
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleB"))
+                .isPresent(); // isolation: sibling module unaffected
+
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "MODULE_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(20);
+        assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(0);
     }
 
     @Test
@@ -1008,6 +1132,44 @@ class IndexingServiceTest {
         // must not have been rolled back by it (they are separate @Transactional calls).
         assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), ""))
                 .isPresent();
+        // Regression guard: a RuntimeException with no usage must leave zero
+        // REPO_SUMMARY_FAILED rows (design §③-2's "usage or nothing" rule).
+        assertThat(llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "REPO_SUMMARY_FAILED".equals(l.getPurpose())))
+                .isEmpty();
+    }
+
+    @Test
+    void repositorySummaryFailureWithUsageIsRecordedAsAFailedRepoSummaryCall(@TempDir Path repoDir)
+            throws Exception {
+        // design doc indexing-failure-cost-accounting.md §②E: a repo-summary call that
+        // returned a response but with unusable content still consumed billed tokens.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenThrow(new com.codelearn.llm.LlmUpstreamException(
+                        "no usable text content", "REPO_SUMMARY_FAILED", "haiku-test", 30, 0));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(repository.getRepoSummaryText()).isNull();
+        // Isolation: the module summary written earlier in the same pass (module "" for
+        // Solo.java at repo root) must not be rolled back by the later repo-summary failure
+        // -- separate @Transactional writes (qa-tester audit item "격리 엣지").
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), ""))
+                .isPresent();
+
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "REPO_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(30);
+        assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(0);
     }
 
     // --- Week 6 tests added by agent-a-coder (feature extraction, design doc
@@ -1119,6 +1281,42 @@ class IndexingServiceTest {
         // RepoFeatureService.getSections() lazy backfill for this repo is still allowed to
         // retry rather than being permanently locked out by a hard/transient failure.
         assertThat(repository.getFeaturesExtractedAt()).isNull();
+        // Regression guard: a RuntimeException with no usage must leave zero
+        // FEATURE_EXTRACTION_FAILED rows (design §③-2's "usage or nothing" rule).
+        assertThat(llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "FEATURE_EXTRACTION_FAILED".equals(l.getPurpose())))
+                .isEmpty();
+    }
+
+    @Test
+    void featureExtractionFailureWithUsageIsRecordedAsAFailedFeatureExtractionCall(@TempDir Path repoDir)
+            throws Exception {
+        // design doc indexing-failure-cost-accounting.md §②E: a feature-extraction call that
+        // returned a response but with unusable content still consumed billed tokens; the
+        // repo summary/module summaries written earlier in the same pass must not roll back
+        // (design week6-feature-sections.md §②E's existing guarantee, reconfirmed here).
+        stubSummaries();
+        when(featureExtractionClient.extractFeatures(anyString(), anyString(), anyList()))
+                .thenThrow(new com.codelearn.llm.LlmUpstreamException(
+                        "no content", "FEATURE_EXTRACTION_FAILED", "haiku-test", 40, 0));
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(repository.getRepoSummaryText()).isNotNull(); // untouched by the feature-extraction failure
+        assertThat(repository.getFeaturesExtractedAt()).isNull(); // retry still allowed
+
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "FEATURE_EXTRACTION_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(40);
+        assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(0);
     }
 
     @Test

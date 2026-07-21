@@ -24,6 +24,11 @@ import org.springframework.web.client.RestClient;
 @Component
 public class HaikuSummaryClient implements SummarizationClient {
 
+    /** design doc indexing-failure-cost-accounting.md §②B/§②C — only call site, so this
+     * client needs a single constant (unlike {@link HaikuHierarchicalSummaryClient}, which
+     * has two call sites sharing one method and needs a purpose per site). */
+    private static final String FAILURE_PURPOSE = "FILE_SUMMARY_FAILED";
+
     private static final String SYSTEM_PROMPT = """
             You read a single source code file and write a concise technical summary of \
             its purpose and role, in 2-4 sentences. Describe what the file does, not how \
@@ -71,8 +76,20 @@ public class HaikuSummaryClient implements SummarizationClient {
                 .retrieve()
                 .body(AnthropicMessageResponse.class);
 
+        // Usage is extracted BEFORE either content-validity check below (design doc
+        // indexing-failure-cost-accounting.md §②C, same pattern as SonnetGenerationClient
+        // #generate): the Anthropic call has already succeeded and consumed billed tokens by
+        // this point regardless of what `content` turns out to hold, so both failure throws
+        // below can carry whatever usage is actually known (null-safe if response itself is
+        // null) instead of discarding it.
+        String responseModel = response != null ? response.model() : null;
+        Integer inputTokens = response != null && response.usage() != null ? response.usage().inputTokens() : null;
+        Integer outputTokens = response != null && response.usage() != null ? response.usage().outputTokens() : null;
+
         if (response == null || response.content() == null || response.content().isEmpty()) {
-            throw new IllegalStateException("Anthropic API returned no content for file: " + path);
+            throw new LlmUpstreamException(
+                    "Anthropic API returned no content for file: " + path,
+                    FAILURE_PURPOSE, responseModel, inputTokens, outputTokens);
         }
         // Defensive parsing (same fix as SonnetGenerationClient, found in production there):
         // `content` is not guaranteed to contain only plain-text blocks (e.g. a "thinking"
@@ -87,17 +104,16 @@ public class HaikuSummaryClient implements SummarizationClient {
                 .filter(block -> "text".equals(block.type()) && block.text() != null)
                 .toList();
         if (textBlocks.isEmpty()) {
-            throw new IllegalStateException(
+            throw new LlmUpstreamException(
                     "Anthropic API returned no usable text content for file: " + path + " (content had "
-                            + response.content().size() + " block(s), none of type \"text\" with non-null text)");
+                            + response.content().size() + " block(s), none of type \"text\" with non-null text)",
+                    FAILURE_PURPOSE, responseModel, inputTokens, outputTokens);
         }
         String summaryText = textBlocks.stream()
                 .map(ContentBlock::text)
                 .collect(Collectors.joining())
                 .strip();
-        Integer inputTokens = response.usage() != null ? response.usage().inputTokens() : null;
-        Integer outputTokens = response.usage() != null ? response.usage().outputTokens() : null;
-        return new SummaryResult(summaryText, response.model(), inputTokens, outputTokens);
+        return new SummaryResult(summaryText, responseModel, inputTokens, outputTokens);
     }
 
     private String buildUserMessage(String path, String language, String truncatedContent) {

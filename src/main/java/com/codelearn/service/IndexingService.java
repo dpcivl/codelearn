@@ -15,6 +15,7 @@ import com.codelearn.llm.EmbeddingBatchResult;
 import com.codelearn.llm.FeatureExtractionClient;
 import com.codelearn.llm.FeatureExtractionResult;
 import com.codelearn.llm.HierarchicalSummaryClient;
+import com.codelearn.llm.LlmUpstreamException;
 import com.codelearn.llm.SummarizationClient;
 import com.codelearn.llm.SummaryResult;
 import com.codelearn.llm.VoyageEmbeddingClient;
@@ -140,6 +141,14 @@ public class IndexingService {
                         }
                     } catch (Exception fileFailure) {
                         failed++;
+                        // Week 6 (design doc indexing-failure-cost-accounting.md §②E): records
+                        // the billed usage of an already-successful-at-the-HTTP-level Haiku call
+                        // that this file's processing still failed on (blank summary or a
+                        // content-parsing failure inside HaikuSummaryClient itself) -- purely a
+                        // logging side effect, isolation/rethrow behavior below is unchanged.
+                        if (fileFailure instanceof LlmUpstreamException llmFailure && llmFailure.hasUsage()) {
+                            fileIndexWriter.writeFailedFileSummary(repository, llmFailure);
+                        }
                         log.warn("Skipping file '{}' in repository '{}' after processing failure",
                                 path, identifier, fileFailure);
                     }
@@ -206,7 +215,14 @@ public class IndexingService {
             // Treated the same as any other per-file failure (caught by the caller's
             // try/catch): a blank summary must never be persisted, since W3's RAG search
             // would otherwise index an empty file_summary row as if it were real content.
-            throw new IllegalStateException("Summarization returned a blank summary for file: " + path);
+            // LlmUpstreamException (not a bare IllegalStateException) so the caller's catch
+            // can still record the billed usage this already-successful Haiku call consumed
+            // (design doc indexing-failure-cost-accounting.md §②D) -- SummaryResult always
+            // carries model/inputTokens/outputTokens by this point, since the client only
+            // returns here after passing its own two content-validity checks.
+            throw new LlmUpstreamException(
+                    "Summarization returned a blank summary for file: " + path,
+                    "FILE_SUMMARY_FAILED", summary.model(), summary.inputTokens(), summary.outputTokens());
         }
 
         fileIndexWriter.writeFileResult(repository, path, contentHash, language, chunks, summary);
@@ -303,6 +319,11 @@ public class IndexingService {
                 SummaryResult result = hierarchicalSummaryClient.summarizeModule(modulePath, childSummaries);
                 hierarchicalSummaryIndexWriter.writeModuleSummary(repository, modulePath, result);
             } catch (Exception moduleFailure) {
+                // Week 6 (design doc indexing-failure-cost-accounting.md §②E) -- see the
+                // equivalent comment on the per-file catch above for the full rationale.
+                if (moduleFailure instanceof LlmUpstreamException llmFailure && llmFailure.hasUsage()) {
+                    hierarchicalSummaryIndexWriter.logFailedCall(repository, llmFailure);
+                }
                 log.warn("Skipping module summary for '{}' in repository '{}' after failure",
                         modulePath, repository.getIdentifier(), moduleFailure);
             }
@@ -344,6 +365,11 @@ public class IndexingService {
             // summary text plus the module summaries this pass just used, no extra query.
             extractAndWriteFeatures(repository, result, texts);
         } catch (Exception repoSummaryFailure) {
+            // Week 6 (design doc indexing-failure-cost-accounting.md §②E) -- see the
+            // equivalent comment on the per-file catch above for the full rationale.
+            if (repoSummaryFailure instanceof LlmUpstreamException llmFailure && llmFailure.hasUsage()) {
+                hierarchicalSummaryIndexWriter.logFailedCall(repository, llmFailure);
+            }
             log.warn("Skipping repository summary for '{}' after failure",
                     repository.getIdentifier(), repoSummaryFailure);
         }
@@ -370,6 +396,11 @@ public class IndexingService {
                 hierarchicalSummaryIndexWriter.writeRepoFeatures(repository, extraction.features());
             }
         } catch (Exception featureExtractionFailure) {
+            // Week 6 (design doc indexing-failure-cost-accounting.md §②E) -- see the
+            // equivalent comment on the per-file catch above for the full rationale.
+            if (featureExtractionFailure instanceof LlmUpstreamException llmFailure && llmFailure.hasUsage()) {
+                hierarchicalSummaryIndexWriter.logFailedCall(repository, llmFailure);
+            }
             log.warn("Skipping feature extraction for '{}' after failure",
                     repository.getIdentifier(), featureExtractionFailure);
         }

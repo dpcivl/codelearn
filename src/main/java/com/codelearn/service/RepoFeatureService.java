@@ -6,6 +6,7 @@ import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
 import com.codelearn.llm.FeatureExtractionClient;
 import com.codelearn.llm.FeatureExtractionResult;
+import com.codelearn.llm.LlmUpstreamException;
 import com.codelearn.repository.ModuleSummaryRepository;
 import com.codelearn.repository.RepoFeatureRepository;
 import com.codelearn.repository.RepositoryRepository;
@@ -159,6 +160,15 @@ public class RepoFeatureService {
             hierarchicalSummaryIndexWriter.writeRepoFeatures(repository, extraction.features());
             return repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId());
         } catch (Exception backfillFailure) {
+            // Week 6 (design doc indexing-failure-cost-accounting.md §②E): records the billed
+            // usage of an already-successful-at-the-HTTP-level Haiku call this lazy backfill
+            // still failed to use. Deliberately does NOT call logFeatureExtractionCall (that
+            // stamps features_extracted_at, permanently blocking retry) -- logFailedCall only
+            // logs the llm_call_log row, leaving the marker null so the next GET can retry
+            // (isBackfillEligible's contract, unchanged).
+            if (backfillFailure instanceof LlmUpstreamException llmFailure && llmFailure.hasUsage()) {
+                hierarchicalSummaryIndexWriter.logFailedCall(repository, llmFailure);
+            }
             log.warn("Skipping lazy feature backfill for '{}' after failure",
                     repository.getIdentifier(), backfillFailure);
             return List.of();
