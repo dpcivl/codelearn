@@ -133,7 +133,9 @@ class HaikuHierarchicalSummaryClientTest {
     }
 
     @Test
-    void throwsIllegalStateWhenContentArrayIsEmpty() {
+    void throwsLlmUpstreamExceptionWithModulePurposeWhenContentArrayIsEmpty() {
+        // design doc indexing-failure-cost-accounting.md §②C-1/§④ (the "purpose swap" risk):
+        // summarizeModule must carry "MODULE_SUMMARY_FAILED", never "REPO_SUMMARY_FAILED".
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -145,8 +147,41 @@ class HaikuHierarchicalSummaryClientTest {
         HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
 
         assertThatThrownBy(() -> client.summarizeModule("m", List.of("x")))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("m");
+                .isInstanceOf(LlmUpstreamException.class)
+                .hasMessageContaining("m")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("MODULE_SUMMARY_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-haiku-4-5-test");
+                    assertThat(upstream.inputTokens()).isEqualTo(5);
+                    assertThat(upstream.outputTokens()).isEqualTo(0);
+                });
+        server.verify();
+    }
+
+    @Test
+    void throwsLlmUpstreamExceptionWithRepoPurposeWhenContentArrayIsEmpty() {
+        // Same "no content" failure, but through summarizeRepository -- must carry
+        // "REPO_SUMMARY_FAILED", not "MODULE_SUMMARY_FAILED" (§④ purpose-swap risk).
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {"model": "claude-haiku-4-5-test", "content": [], "usage": {"input_tokens": 30, "output_tokens": 0}}
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        assertThatThrownBy(() -> client.summarizeRepository("r", List.of("x")))
+                .isInstanceOf(LlmUpstreamException.class)
+                .hasMessageContaining("r")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("REPO_SUMMARY_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-haiku-4-5-test");
+                    assertThat(upstream.inputTokens()).isEqualTo(30);
+                });
         server.verify();
     }
 
@@ -218,7 +253,7 @@ class HaikuHierarchicalSummaryClientTest {
     }
 
     @Test
-    void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
+    void throwsLlmUpstreamExceptionWithModulePurposeWhenNoBlockHasUsableTextContent() {
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -237,9 +272,48 @@ class HaikuHierarchicalSummaryClientTest {
         HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
 
         assertThatThrownBy(() -> client.summarizeModule("m", List.of("x")))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(LlmUpstreamException.class)
                 .hasMessageContaining("no usable text content")
-                .hasMessageContaining("m");
+                .hasMessageContaining("m")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("MODULE_SUMMARY_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-haiku-4-5-test");
+                    assertThat(upstream.inputTokens()).isEqualTo(55);
+                    assertThat(upstream.outputTokens()).isEqualTo(12);
+                });
+        server.verify();
+    }
+
+    @Test
+    void throwsLlmUpstreamExceptionWithRepoPurposeWhenNoBlockHasUsableTextContent() {
+        // Same "no usable text" failure, but through summarizeRepository -- must carry
+        // "REPO_SUMMARY_FAILED" (§④ purpose-swap risk).
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"}
+                          ],
+                          "usage": {"input_tokens": 30, "output_tokens": 8}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        assertThatThrownBy(() -> client.summarizeRepository("r", List.of("x")))
+                .isInstanceOf(LlmUpstreamException.class)
+                .hasMessageContaining("no usable text content")
+                .hasMessageContaining("r")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("REPO_SUMMARY_FAILED");
+                });
         server.verify();
     }
 

@@ -32,6 +32,12 @@ public class HaikuHierarchicalSummaryClient implements HierarchicalSummaryClient
      */
     static final int HIERARCHICAL_INPUT_CHAR_LIMIT = 6000;
 
+    /** design doc indexing-failure-cost-accounting.md §②C — {@link #call} is shared by both
+     * {@link #summarizeModule}/{@link #summarizeRepository}, so each call site passes its own
+     * purpose constant rather than {@code call} guessing which layer it is summarizing. */
+    private static final String MODULE_FAILURE_PURPOSE = "MODULE_SUMMARY_FAILED";
+    private static final String REPO_FAILURE_PURPOSE = "REPO_SUMMARY_FAILED";
+
     private static final String MODULE_SYSTEM_PROMPT = """
             You read a list of short summaries of the files inside one module (a source \
             code directory) and write a concise technical summary of the module's overall \
@@ -69,17 +75,17 @@ public class HaikuHierarchicalSummaryClient implements HierarchicalSummaryClient
         String label = modulePath.isEmpty() ? "(repository root)" : modulePath;
         String userMessage = "Module path: " + label + "\n\n"
                 + "File summaries:\n" + buildChildSummariesBlock(childSummaries);
-        return call(MODULE_SYSTEM_PROMPT, userMessage, label);
+        return call(MODULE_SYSTEM_PROMPT, userMessage, label, MODULE_FAILURE_PURPOSE);
     }
 
     @Override
     public SummaryResult summarizeRepository(String repositoryIdentifier, List<String> moduleSummaries) {
         String userMessage = "Repository: " + repositoryIdentifier + "\n\n"
                 + "Module summaries:\n" + buildChildSummariesBlock(moduleSummaries);
-        return call(REPOSITORY_SYSTEM_PROMPT, userMessage, repositoryIdentifier);
+        return call(REPOSITORY_SYSTEM_PROMPT, userMessage, repositoryIdentifier, REPO_FAILURE_PURPOSE);
     }
 
-    private SummaryResult call(String systemPrompt, String userMessage, String contextLabel) {
+    private SummaryResult call(String systemPrompt, String userMessage, String contextLabel, String failurePurpose) {
         Map<String, Object> requestBody = Map.of(
                 "model", properties.getHaikuModel(),
                 "max_tokens", properties.getMaxTokens(),
@@ -94,8 +100,20 @@ public class HaikuHierarchicalSummaryClient implements HierarchicalSummaryClient
                 .retrieve()
                 .body(AnthropicMessageResponse.class);
 
+        // Usage is extracted BEFORE either content-validity check below (design doc
+        // indexing-failure-cost-accounting.md §②C, same pattern as SonnetGenerationClient
+        // #generate): the Anthropic call has already succeeded and consumed billed tokens by
+        // this point regardless of what `content` turns out to hold, so both failure throws
+        // below can carry whatever usage is actually known (null-safe if response itself is
+        // null) instead of discarding it.
+        String responseModel = response != null ? response.model() : null;
+        Integer inputTokens = response != null && response.usage() != null ? response.usage().inputTokens() : null;
+        Integer outputTokens = response != null && response.usage() != null ? response.usage().outputTokens() : null;
+
         if (response == null || response.content() == null || response.content().isEmpty()) {
-            throw new IllegalStateException("Anthropic API returned no content for: " + contextLabel);
+            throw new LlmUpstreamException(
+                    "Anthropic API returned no content for: " + contextLabel,
+                    failurePurpose, responseModel, inputTokens, outputTokens);
         }
         // Defensive parsing (same fix as SonnetGenerationClient, found in production there):
         // `content` is not guaranteed to contain only plain-text blocks (e.g. a "thinking"
@@ -108,17 +126,16 @@ public class HaikuHierarchicalSummaryClient implements HierarchicalSummaryClient
                 .filter(block -> "text".equals(block.type()) && block.text() != null)
                 .toList();
         if (textBlocks.isEmpty()) {
-            throw new IllegalStateException(
+            throw new LlmUpstreamException(
                     "Anthropic API returned no usable text content for: " + contextLabel + " (content had "
-                            + response.content().size() + " block(s), none of type \"text\" with non-null text)");
+                            + response.content().size() + " block(s), none of type \"text\" with non-null text)",
+                    failurePurpose, responseModel, inputTokens, outputTokens);
         }
         String summaryText = textBlocks.stream()
                 .map(ContentBlock::text)
                 .collect(Collectors.joining())
                 .strip();
-        Integer inputTokens = response.usage() != null ? response.usage().inputTokens() : null;
-        Integer outputTokens = response.usage() != null ? response.usage().outputTokens() : null;
-        return new SummaryResult(summaryText, response.model(), inputTokens, outputTokens);
+        return new SummaryResult(summaryText, responseModel, inputTokens, outputTokens);
     }
 
     private static String buildChildSummariesBlock(List<String> summaries) {

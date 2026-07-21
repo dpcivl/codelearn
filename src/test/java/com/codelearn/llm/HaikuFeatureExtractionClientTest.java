@@ -221,7 +221,10 @@ class HaikuFeatureExtractionClientTest {
     }
 
     @Test
-    void throwsIllegalStateWhenContentArrayIsEmpty() {
+    void throwsLlmUpstreamExceptionWithUsageWhenContentArrayIsEmpty() {
+        // design doc indexing-failure-cost-accounting.md §②C-1: this call already succeeded
+        // and was billed, so that usage must not be discarded -- surfaced as
+        // LlmUpstreamException(purpose="FEATURE_EXTRACTION_FAILED").
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -234,8 +237,15 @@ class HaikuFeatureExtractionClientTest {
                 new HaikuFeatureExtractionClient(builder, properties, new ObjectMapper());
 
         assertThatThrownBy(() -> client.extractFeatures("r", "summary", List.of("module")))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("r");
+                .isInstanceOf(LlmUpstreamException.class)
+                .hasMessageContaining("r")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("FEATURE_EXTRACTION_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-haiku-4-5-test");
+                    assertThat(upstream.inputTokens()).isEqualTo(5);
+                    assertThat(upstream.outputTokens()).isEqualTo(0);
+                });
         server.verify();
     }
 
@@ -431,7 +441,7 @@ class HaikuFeatureExtractionClientTest {
     }
 
     @Test
-    void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
+    void throwsLlmUpstreamExceptionWithUsageWhenNoBlockHasUsableTextContent() {
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -451,9 +461,16 @@ class HaikuFeatureExtractionClientTest {
                 new HaikuFeatureExtractionClient(builder, properties, new ObjectMapper());
 
         assertThatThrownBy(() -> client.extractFeatures("r", "summary", List.of("module")))
-                .isInstanceOf(IllegalStateException.class)
+                .isInstanceOf(LlmUpstreamException.class)
                 .hasMessageContaining("no usable text content")
-                .hasMessageContaining("r");
+                .hasMessageContaining("r")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("FEATURE_EXTRACTION_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-haiku-4-5-test");
+                    assertThat(upstream.inputTokens()).isEqualTo(5);
+                    assertThat(upstream.outputTokens()).isEqualTo(5);
+                });
         server.verify();
     }
 

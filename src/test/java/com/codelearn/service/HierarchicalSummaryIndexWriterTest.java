@@ -10,6 +10,7 @@ import com.codelearn.domain.RepositoryStatus;
 import com.codelearn.llm.ExtractedFeature;
 import com.codelearn.llm.FeatureExtractionResult;
 import com.codelearn.llm.LlmCostCalculator;
+import com.codelearn.llm.LlmUpstreamException;
 import com.codelearn.repository.LlmCallLogRepository;
 import com.codelearn.repository.RepoFeatureRepository;
 import com.codelearn.repository.RepositoryRepository;
@@ -135,6 +136,72 @@ class HierarchicalSummaryIndexWriterTest {
 
         assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repositoryA.getId())).isEmpty();
         assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repositoryB.getId())).hasSize(1);
+    }
+
+    // --- logFailedCall tests (design doc indexing-failure-cost-accounting.md §⑥) ---
+
+    @Test
+    void logFailedCallWritesALlmCallLogRowWithTheExceptionsModelTokensAndPurpose() {
+        Repository repository = newRepository("failed-module");
+        LlmUpstreamException failure = new LlmUpstreamException(
+                "no content", "MODULE_SUMMARY_FAILED", "haiku-test", 20, 0);
+
+        writer.logFailedCall(repository, failure);
+
+        List<LlmCallLog> logs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .toList();
+        assertThat(logs).hasSize(1);
+        assertThat(logs.get(0).getPurpose()).isEqualTo("MODULE_SUMMARY_FAILED");
+        assertThat(logs.get(0).getModel()).isEqualTo("haiku-test");
+        assertThat(logs.get(0).getInputTokens()).isEqualTo(20);
+        assertThat(logs.get(0).getOutputTokens()).isEqualTo(0);
+    }
+
+    @Test
+    void logFailedCallReadsWhicheverPurposeIsOnTheException() {
+        // Shared by module/repo/feature-extraction call sites (design §③-2) -- the purpose
+        // string is whatever the exception carries, not hardcoded per call site.
+        Repository repository = newRepository("failed-repo-purpose");
+        LlmUpstreamException failure = new LlmUpstreamException(
+                "no usable text content", "REPO_SUMMARY_FAILED", "haiku-test", 30, 0);
+
+        writer.logFailedCall(repository, failure);
+
+        LlmCallLog logEntry = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .findFirst().orElseThrow();
+        assertThat(logEntry.getPurpose()).isEqualTo("REPO_SUMMARY_FAILED");
+    }
+
+    @Test
+    void logFailedCallDoesNotStampTheFeaturesExtractedAtMarker() {
+        // Unlike logFeatureExtractionCall, a failed attempt must remain retryable -- pins the
+        // asymmetry RepoFeatureService.backfill's catch depends on (design §②E).
+        Repository repository = newRepository("failed-no-marker");
+        LlmUpstreamException failure = new LlmUpstreamException(
+                "no content", "FEATURE_EXTRACTION_FAILED", "haiku-test", 25, 0);
+
+        writer.logFailedCall(repository, failure);
+
+        Repository reloaded = repositoryRepository.findById(repository.getId()).orElseThrow();
+        assertThat(reloaded.getFeaturesExtractedAt()).isNull();
+    }
+
+    @Test
+    void logFailedCallComputesEstimatedCostViaLlmCostCalculatorLikeTheSuccessPathDoes() {
+        Repository repository = newRepository("failed-cost");
+        LlmUpstreamException failure = new LlmUpstreamException(
+                "no content", "MODULE_SUMMARY_FAILED", "claude-haiku-4-5-20251001", 1000, 200);
+
+        writer.logFailedCall(repository, failure);
+
+        LlmCallLog logEntry = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .findFirst().orElseThrow();
+        assertThat(logEntry.getEstimatedCost())
+                .isNotNull()
+                .isEqualTo(llmCostCalculator.estimate("claude-haiku-4-5-20251001", 1000, 200));
     }
 
     private Repository newRepository(String identifierSuffix) {

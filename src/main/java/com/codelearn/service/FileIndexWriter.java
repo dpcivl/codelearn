@@ -7,6 +7,7 @@ import com.codelearn.domain.Repository;
 import com.codelearn.domain.SourceFile;
 import com.codelearn.indexing.ChunkResult;
 import com.codelearn.llm.LlmCostCalculator;
+import com.codelearn.llm.LlmUpstreamException;
 import com.codelearn.llm.SummaryResult;
 import com.codelearn.repository.CodeChunkRepository;
 import com.codelearn.repository.FileSummaryRepository;
@@ -84,6 +85,24 @@ public class FileIndexWriter {
         llmCallLogRepository.save(new LlmCallLog(
                 repository, summary.model(), summary.inputTokens(), summary.outputTokens(),
                 estimatedCost, "FILE_SUMMARY"));
+    }
+
+    /**
+     * Logs a failed Haiku file-summarization call ({@code FILE_SUMMARY_FAILED}, design doc
+     * indexing-failure-cost-accounting.md §②E) — no SourceFile/FileSummary/CodeChunk write,
+     * only the {@code llm_call_log} row for the billed usage that call already consumed. The
+     * purpose string is read straight off {@code failure} rather than hardcoded here, since
+     * both of {@link com.codelearn.llm.HaikuSummaryClient}'s own throw sites and
+     * {@code IndexingService.processFile}'s blank-summary check all use this same purpose
+     * (§②D) and this method has no way to distinguish which one threw, nor any need to.
+     */
+    @Transactional
+    public void writeFailedFileSummary(Repository repository, LlmUpstreamException failure) {
+        BigDecimal estimatedCost = llmCostCalculator.estimate(
+                failure.model(), failure.inputTokens(), failure.outputTokens());
+        llmCallLogRepository.save(new LlmCallLog(
+                repository, failure.model(), failure.inputTokens(), failure.outputTokens(),
+                estimatedCost, failure.purpose()));
     }
 
     /**

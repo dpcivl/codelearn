@@ -132,6 +132,41 @@ class RepoFeatureServiceTest {
 
         assertThat(result).isEmpty();
         assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId())).isEmpty();
+        // Regression guard: a RuntimeException with no usage must leave zero
+        // FEATURE_EXTRACTION_FAILED rows (design §③-2's "usage or nothing" rule).
+        assertThat(llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "FEATURE_EXTRACTION_FAILED".equals(l.getPurpose())))
+                .isEmpty();
+    }
+
+    @Test
+    void extractionFailureWithUsageIsRecordedAsAFailedFeatureExtractionCallAndStillAllowsRetry() {
+        // design doc indexing-failure-cost-accounting.md §②E/§⑥: the lazy backfill's own
+        // catch must record the billed usage of an LlmUpstreamException the same way
+        // IndexingService's does, but crucially must NOT stamp features_extracted_at (unlike
+        // logFeatureExtractionCall) -- a failed attempt must still be retryable on the next
+        // GET, distinct from emptyExtractionResultIsNotRetriedOnASubsequentGetSectionsCall's
+        // "successful but empty" case.
+        Repository repository = readyRepositoryWithSummary("extraction-failure-with-usage");
+        when(featureExtractionClient.extractFeatures(anyString(), anyString(), anyList()))
+                .thenThrow(new com.codelearn.llm.LlmUpstreamException(
+                        "no content", "FEATURE_EXTRACTION_FAILED", "haiku-test", 25, 0));
+
+        List<RepoFeature> result = repoFeatureService.getSections(repository.getId());
+
+        assertThat(result).isEmpty();
+        assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId())).isEmpty();
+        assertThat(repositoryRepository.findById(repository.getId()).orElseThrow().getFeaturesExtractedAt())
+                .isNull();
+
+        List<com.codelearn.domain.LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "FEATURE_EXTRACTION_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(25);
+        assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(0);
     }
 
     @Test

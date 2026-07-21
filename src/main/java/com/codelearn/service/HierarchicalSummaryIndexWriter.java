@@ -7,6 +7,7 @@ import com.codelearn.domain.Repository;
 import com.codelearn.llm.ExtractedFeature;
 import com.codelearn.llm.FeatureExtractionResult;
 import com.codelearn.llm.LlmCostCalculator;
+import com.codelearn.llm.LlmUpstreamException;
 import com.codelearn.llm.SummaryResult;
 import com.codelearn.repository.LlmCallLogRepository;
 import com.codelearn.repository.ModuleSummaryRepository;
@@ -160,6 +161,29 @@ public class HierarchicalSummaryIndexWriter {
             repoFeatureRepository.save(
                     new RepoFeature(repository, feature.label(), feature.description(), order++));
         }
+    }
+
+    /**
+     * Logs a failed Haiku hierarchical-summary or feature-extraction call (design doc
+     * indexing-failure-cost-accounting.md §②E) — no domain-row write, only the
+     * {@code llm_call_log} row for the billed usage that call already consumed. Shared by
+     * three call sites ({@code IndexingService}'s module-summary catch, its repo-summary
+     * catch, and its feature-extraction catch, plus {@link RepoFeatureService#backfill}'s
+     * catch): the purpose string ({@code MODULE_SUMMARY_FAILED} / {@code REPO_SUMMARY_FAILED}
+     * / {@code FEATURE_EXTRACTION_FAILED}) is read straight off {@code failure} rather than
+     * hardcoded here (§③-2's "one method, purpose from the exception" decision — mirrors
+     * {@code MaterialWriter.writeFailedCallLogs}'s existing pattern for the generation flow).
+     * Deliberately does not touch {@code features_extracted_at} (unlike
+     * {@link #logFeatureExtractionCall}): a failed attempt must still be retryable on the
+     * next request/reindex.
+     */
+    @Transactional
+    public void logFailedCall(Repository repository, LlmUpstreamException failure) {
+        BigDecimal estimatedCost = llmCostCalculator.estimate(
+                failure.model(), failure.inputTokens(), failure.outputTokens());
+        llmCallLogRepository.save(new LlmCallLog(
+                repository, failure.model(), failure.inputTokens(), failure.outputTokens(),
+                estimatedCost, failure.purpose()));
     }
 
     /**
