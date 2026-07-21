@@ -75,3 +75,10 @@
 - **[W6 후속] 429/5xx 에러 응답 과금 여부 실제 청구서로 확인** — "에러 응답은 과금 안 됨"이라는 현재 가정(design week6-retry-backoff.md §3 R3)을 실제 Anthropic/Voyage 청구 내역과 대조. (리뷰 미약 #2)
 - **[W6 후속] `LlmRetryProperties` 값 검증 부재** — `max-attempts`/`base-delay-millis`/`multiplier`/`max-delay-millis`에 음수·0 등 비정상 값이 설정돼도 바인딩 단계에서 막지 않음. 인터셉터 쪽에서 이미 안전하게 캡·방어하고 있어 실질 위험은 없으나, 설정 실수를 조기에 드러내려면 `@ConfigurationProperties` 바인딩 시 범위 체크(예: `@Positive`) 추가 검토. (리뷰 미약 #3)
 - 설계 문서가 이미 남긴 후속 후보 재확인(design week6-retry-backoff.md §2.c/§2.d/R7, 지금은 안 만듦): 클라이언트 측 rate limiting(Voyage 낮은 RPM 대응), 타임아웃/네트워크 예외 재시도, 벤더별 재시도 정책 분리.
+
+## Week 6에서 나온 후속(비차단) — `docs/design/week6-cost-report.md`
+
+- **[Phase 1] 인증 붙을 때 `GET /reports/cost`·`GET /repositories/{id}/cost`도 함께 잠글 것** — v0는 인증이 전혀 없어(단일 신뢰 사용자 전제) 이 두 엔드포인트가 인터넷에 공개된 누구나 호출 가능하고, 토큰 사용량·추정 비용이라는 사업적으로 민감할 수 있는 숫자를 노출한다. 이미 `GET /repositories/{id}/materials/{id}`(학습자료 본문 전체)가 같은 이유로 무인증 공개돼 있어 새로운 카테고리의 노출은 아니지만(design §④), Phase 1에서 GitHub OAuth/멀티유저 인증을 붙일 때 다른 컨트롤러들과 함께 반드시 이 리포트 엔드포인트도 잠글 것.
+- **[정리] `purpose` 문자열 리터럴 기반 분류를 enum 또는 상수 참조로 묶기** — `CostReportService`의 `INDEXING_PURPOSES`/`GENERATION_PURPOSES`가 `Set<String>`이라 향후 새 purpose 추가나 기존 리터럴 오타에 대해 컴파일 타임 보증이 없다(design §③.5에서 이미 인지·기각한 트레이드오프, "미분류 purpose는 조용히 두 버킷에서만 빠지고 죽지 않는다"를 테스트로 커버해 지금 당장 위험하진 않음). 리포트뿐 아니라 4개 writer 클래스(`FileIndexWriter`, `HierarchicalSummaryIndexWriter` ×2, `EmbeddingIndexWriter`, `MaterialWriter` ×2)의 리터럴도 함께 건드리는 리팩터링이라 별도 슬라이스로. *(리뷰 미약 #1)*
+- **[정리] `@PathVariable Long id` 비숫자 입력 시 500 → 400 매핑** — `RepositoryController.get`과 `CostReportController`의 `/repositories/{id}/cost`가 공유하는 기존 갭. `ApiExceptionHandler`에 `MethodArgumentTypeMismatchException` 핸들러를 추가하는 작은 별도 슬라이스로 한 번에 처리 가능. *(리뷰 미약 #3)*
+- **[테스트 인프라] 테스트 병렬화를 켤 경우 `LlmCallLogRepositoryTest`의 `System.nanoTime()` 라벨 격리 재검증** — 전역(레포 스코프 없는) 집계 테스트들은 다른 테스트가 같은 GROUP BY 키를 오염시키지 않도록 purpose/model 라벨에 `System.nanoTime()` 접미사를 붙여 격리한다(현재는 단일 스레드 실행 전제로 충분). Gradle 테스트 병렬 실행(`maxParallelForks` 등)을 켜는 시점엔 동시 실행 스레드 간 `nanoTime()` 충돌 가능성이 이론상 없는지, 또는 더 강한 격리(예: `UUID`)가 필요한지 다시 확인할 것. (qa-tester 감사 지적)

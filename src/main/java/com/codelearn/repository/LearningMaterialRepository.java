@@ -16,4 +16,8 @@ public interface LearningMaterialRepository extends JpaRepository<LearningMateri
      * than leaking cross-repository data.
      */
     Optional<LearningMaterial> findByIdAndRepositoryId(Long id, Long repositoryId);
+
+    /** Week 6 cost report (design doc week6-cost-report.md §2): denominator of
+     * {@code avgGenerationCostPerMaterialUsd} when the report is scoped to one repository. */
+    long countByRepositoryId(Long repositoryId);
 }
