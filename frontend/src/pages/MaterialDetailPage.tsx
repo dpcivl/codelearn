@@ -1,4 +1,7 @@
 import { Link, useParams } from 'react-router-dom';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkCjkFriendly from 'remark-cjk-friendly';
 import { ErrorState, LoadingState } from '../components/RequestState';
 import { getMaterial } from '../api/materials';
 import { useFetch } from '../hooks/useFetch';
@@ -39,7 +42,19 @@ export function MaterialDetailPage() {
             {data.materialType ?? '(타입 없음)'} · {data.model} ·{' '}
             {new Date(data.createdAt).toLocaleString()}
           </p>
-          <pre className={styles.content}>{data.content}</pre>
+          <div className={styles.content}>
+            {/* react-markdown's default HTML handling escapes raw HTML in the source as
+                inert text instead of rendering it -- deliberately NOT adding rehype-raw,
+                which would allow it through (design doc week6-material-display.md §②B).
+                LLM-generated content is untrusted input, so this default is load-bearing
+                for XSS safety (see the "renders script-like generated content" test). */}
+            {/* remarkGfm must run before remarkCjkFriendly (package README's documented
+                order) -- CJK emphasis (**볼드**) immediately next to Korean/CJK text or
+                punctuation is otherwise not recognized by CommonMark's strict flanking
+                rule and falls back to showing literal "**" (found in real usage, see
+                design doc week6-material-display.md §CJK 강조). */}
+            <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{data.content}</ReactMarkdown>
+          </div>
         </>
       )}
     </section>

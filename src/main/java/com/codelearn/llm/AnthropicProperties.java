@@ -29,8 +29,16 @@ public class AnthropicProperties {
      * cost nothing since all automated tests mock {@code GenerationClient}.
      */
     private String sonnetModel = "claude-sonnet-5";
-    /** Output cap for one generated learning material (design §2.a — cost defense). */
-    private int sonnetMaxTokens = 2000;
+    /**
+     * Output cap for one generated learning material (design §2.a — cost defense).
+     * Raised 2000 -> 8000 (design doc week6-material-display.md §②A) after real usage hit
+     * this cap exactly (output_tokens=2000, mid-answer truncation) — 2000 was too tight for
+     * a full study-guide-length answer. Cost impact: worst case (model uses the full cap)
+     * roughly 4x's a material's max output cost; actual spend tracks the model's real
+     * (usually much smaller) token count, not this ceiling, and is still logged per-call in
+     * llm_call_log (Week 4c) for observation. User-approved (CLAUDE.md §2 spirit).
+     */
+    private int sonnetMaxTokens = 8000;
     private double sonnetTemperature = 0.3;
     /** Guards the generation call from hanging on a stalled TCP handshake. */
     private int sonnetConnectTimeoutSeconds = 5;

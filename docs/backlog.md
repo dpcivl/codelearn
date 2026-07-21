@@ -115,6 +115,10 @@
   근사치(예: 과거 유사 요청 평균, 또는 상한 캡 기준 최악 추정)로 시작하는 접근 검토 필요. 신규 LLM 호출은 아니지만
   (순수 추정 로직), UX·계산 방식 설계가 필요해 이번 세션엔 착수하지 않고 park만 함(사용자 제안, 2026-07-21).
 
+## Week 6에서 나온 후속(비차단) — `docs/design/week6-material-display.md`
+
+- **[품질] 코드블록 구문강조(syntax highlighting)** — 이번 슬라이스는 `react-markdown`+`remark-gfm`으로 마크다운 렌더링만 도입(코드블록은 mono 폰트·배경·가로 스크롤만, 언어별 색상 강조 없음). `rehype-highlight`/`react-syntax-highlighter` 등은 신규 의존성 추가 승인이 더 필요해 이번 범위에서 명시적으로 제외(design §②B). 실사용에서 코드 비중이 큰 자료의 가독성이 아쉬우면 재검토.
+
 ## Phase 2 — 수익화 (park, 2026-07-21)
 
 - **크레딧 충전 기반 BM** — 요청당 실변동비(LLM 토큰) pass-through 모델. 계측(`llm_call_log.estimated_cost` + `GET /reports/cost` 비용 리포트)은 이미 있음. 선결 조건: 인증/멀티유저(Phase 1), 결제 PG 연동(Toss/Stripe 등, PCI 컴플라이언스는 PG에 위임), 크레딧 원장 reserve→settle(생성 실패 시 환불) 트랜잭션 설계, 가격/마진 정책, 청구·세금·환불 정책. 수익화는 실제 수요 확인 후 착수 — 지금은 설계·기록만 하고 v0 로드맵(UI→배포→포트폴리오)은 그대로 유지한다. (사용자 2026-07-21 제안, park 결정.)
