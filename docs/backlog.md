@@ -78,7 +78,7 @@
 
 ## Week 6에서 나온 후속(비차단) — `docs/design/week6-cost-report.md`
 
-- **[Phase 1] 인증 붙을 때 `GET /reports/cost`·`GET /repositories/{id}/cost`도 함께 잠글 것** — v0는 인증이 전혀 없어(단일 신뢰 사용자 전제) 이 두 엔드포인트가 인터넷에 공개된 누구나 호출 가능하고, 토큰 사용량·추정 비용이라는 사업적으로 민감할 수 있는 숫자를 노출한다. 이미 `GET /repositories/{id}/materials/{id}`(학습자료 본문 전체)가 같은 이유로 무인증 공개돼 있어 새로운 카테고리의 노출은 아니지만(design §④), Phase 1에서 GitHub OAuth/멀티유저 인증을 붙일 때 다른 컨트롤러들과 함께 반드시 이 리포트 엔드포인트도 잠글 것.
+- **[Phase 1] 인증 붙을 때 `GET /reports/cost`·`GET /repositories/{id}/cost`·`GET /repositories/{id}/sections`도 함께 잠글 것** — v0는 인증이 전혀 없어(단일 신뢰 사용자 전제) 이 엔드포인트들이 인터넷에 공개된 누구나 호출 가능하고, 토큰 사용량·추정 비용·(이제 기능 라벨까지 포함하는) 코드베이스 구조 정보라는 사업적으로 민감할 수 있는 정보를 노출한다. 이미 `GET /repositories/{id}/materials/{id}`(학습자료 본문 전체)가 같은 이유로 무인증 공개돼 있어 새로운 카테고리의 노출은 아니지만(design week6-cost-report.md §④; `sections`의 노출 판단은 원래 week6-generation-ux.md에서 내려졌고 `docs/reviews/week6-generation-ux.md` §3이 재확인함 — week6-feature-sections.md는 응답 형태[모듈 경로 → 기능 라벨]만 바꿨을 뿐 이 판단 자체를 재론하지 않음), Phase 1에서 GitHub OAuth/멀티유저 인증을 붙일 때 다른 컨트롤러들과 함께 이 세 엔드포인트를 모두 잠글 것. (`GET /repositories/{id}/sections`는 week6-generation-ux.md 슬라이스에서 처음 노출되고 week6-feature-sections.md에서 응답 형태만 바뀌었을 뿐 이 판단은 그대로 유지됨 — 이 항목이 여기 함께 묶여 있지 않으면 Phase 1 인증 작업 시 빠뜨릴 실질 위험이 있었음, `docs/reviews/week6-generation-ux.md` §5-1 지적.)
 - **[정리] `purpose` 문자열 리터럴 기반 분류를 enum 또는 상수 참조로 묶기** — `CostReportService`의 `INDEXING_PURPOSES`/`GENERATION_PURPOSES`가 `Set<String>`이라 향후 새 purpose 추가나 기존 리터럴 오타에 대해 컴파일 타임 보증이 없다(design §③.5에서 이미 인지·기각한 트레이드오프, "미분류 purpose는 조용히 두 버킷에서만 빠지고 죽지 않는다"를 테스트로 커버해 지금 당장 위험하진 않음). 리포트뿐 아니라 4개 writer 클래스(`FileIndexWriter`, `HierarchicalSummaryIndexWriter` ×2, `EmbeddingIndexWriter`, `MaterialWriter` ×2)의 리터럴도 함께 건드리는 리팩터링이라 별도 슬라이스로. *(리뷰 미약 #1)*
 - **[정리] `@PathVariable Long id` 비숫자 입력 시 500 → 400 매핑** — `RepositoryController.get`과 `CostReportController`의 `/repositories/{id}/cost`가 공유하는 기존 갭. `ApiExceptionHandler`에 `MethodArgumentTypeMismatchException` 핸들러를 추가하는 작은 별도 슬라이스로 한 번에 처리 가능. *(리뷰 미약 #3)*
 - **[테스트 인프라] 테스트 병렬화를 켤 경우 `LlmCallLogRepositoryTest`의 `System.nanoTime()` 라벨 격리 재검증** — 전역(레포 스코프 없는) 집계 테스트들은 다른 테스트가 같은 GROUP BY 키를 오염시키지 않도록 purpose/model 라벨에 `System.nanoTime()` 접미사를 붙여 격리한다(현재는 단일 스레드 실행 전제로 충분). Gradle 테스트 병렬 실행(`maxParallelForks` 등)을 켜는 시점엔 동시 실행 스레드 간 `nanoTime()` 충돌 가능성이 이론상 없는지, 또는 더 강한 격리(예: `UUID`)가 필요한지 다시 확인할 것. (qa-tester 감사 지적)
@@ -89,6 +89,31 @@
 - **[정리] 프론트 데이터 페칭/상태관리 재검토 시점** — 화면·엔드포인트가 지금 규모(6개)를 눈에 띄게 넘어서면(design §②-4가 기각한) TanStack Query/SWR 도입을 재검토. 지금은 `useFetch`/`usePolling` 커스텀 훅으로 충분(오버엔지니어링 금지 원칙 유지).
 - **[정리] `GET /reports/cost`(전역 비용 리포트) 프론트 미소비** — 이번 슬라이스는 `GET /repositories/{id}/cost`(레포별 비용 카드)만 소비한다. 여러 레포를 한눈에 비교하는 전역 대시보드가 필요해지면 후속 슬라이스로.
 - **[정리] CI `frontend` job의 `npm ci` 중복** — 워크플로우가 명시적으로 `npm ci`(테스트 실행용)를 한 번 돌리고, 뒤이은 `./gradlew bootJar`가 내부적으로 `buildFrontend`←`npmRunBuild`←`npmInstall` 태스크 그래프를 통해 `npm ci`를 다시 실행한다(같은 job 안에서 Gradle 태스크 이력이 없어 up-to-date 판정을 못 받음 — 무해하지만 CI 시간 낭비). 리뷰에서 "미약"으로 지적됨. 손쉬운 수정으로는 `-PskipFrontendNpm=true`를 붙이는 방법이 있으나, 이 플래그는 `npmInstall`뿐 아니라 `npmRunBuild`(vite build)까지 함께 건너뛰게 설계돼 있어(Docker의 "dist가 이미 별도로 빌드됨" 전제 전용) CI에서 그대로 쓰면 실제 프론트 번들이 비어버린다 — `buildFrontend`의 스킵 플래그를 install/build 두 단계로 쪼개는 빌드 로직 변경이 선행돼야 해서 "쉬운 정리"로 보기 어려움(build.gradle.kts 핵심 로직 변경은 사용자 승인 필요). 지금은 건드리지 않고 기록만.
+
+## Week 6에서 나온 후속(비차단) — `docs/design/week6-generation-ux.md`
+
+- **[정리] `materialType` 타입별 프롬프트 하드 분기** — 현재 `materialType`은 어떤 값이든(옵션 4개 + 자유 입력) `GenerationService`/`SonnetGenerationClient`에 손대지 않고 프롬프트에 그대로 얹히는 스타일 지시일 뿐, 타입별로 생성 로직 자체를 분기하지 않는다(design week6-generation-ux.md §②B "옵션 (b)는 지금 구현하지 않음" 결정 그대로 유지). 실사용으로 materialType별 결과 품질 차이가 관찰되면 타입별 프롬프트/파라미터 하드 분기(예: Q&A 형식은 실제로 구조화된 질문-답변 블록을 강제하는 별도 시스템 프롬프트) 도입을 재검토. (`docs/reviews/week6-generation-ux.md` §6-2, 설계가 기록하기로 했으나 누락됐던 항목)
+
+## Week 6에서 나온 후속(비차단) — `docs/design/week6-feature-sections.md`
+
+- **[관찰] 기능(feature) 라벨/설명 품질** — Haiku가 레포 요약+모듈 요약만 보고 뽑는 기능 라벨이 실제로 "무엇을 배울지" 단위로 자연스러운지, 환각(코드에 없는 기능을 지어내는지)이나 과도하게 추상적인 라벨("기타 유틸리티" 류)이 실사용에서 얼마나 나오는지 관찰 필요(design §④ "환각/모호한 라벨" 위험이 이미 인지된 채로 배포됨 — 지금은 프롬프트 지시 + 실패 시 폴백 없음[자유 입력만]으로만 완화). 문제가 관찰되면 프롬프트 개선 또는 few-shot 예시 추가 검토.
+- **[정리] 과거(이 슬라이스 배포 이전) 인덱싱된 레포의 소급 백필 배치는 만들지 않음** — design §④ "하위 호환"이 명시적으로 받아들인 트레이드오프: `GET /repositories/{id}/sections`의 lazy 백필(addendum)이 그 레포가 처음 조회될 때 1회 채워주므로 배치 없이도 결국 해소되지만, 조회된 적 없는 레포는 계속 비어 있다. 실사용 중 "재인덱싱도 조회도 안 하는 레포가 많다"는 관찰이 나오면 별도의 일괄 백필 배치(예: 기동 시 1회, 또는 관리용 엔드포인트) 도입을 재검토 — 지금은 lazy 경로만으로 충분하다고 판단(오버엔지니어링 방지).
+- **[정리] `RepoFeatureService.backfillLocks`(`ConcurrentHashMap<Long, Object>`)가 무제한 증가** — 락은 `computeIfAbsent`로 성공 여부와 무관하게 항상 생성되므로, 쌓이는 개수는 "백필이 성공한 레포 수"가 아니라 **"백필이 시도된 서로 다른 레포 수"**에 비례한다(entry 제거 없음). v0 레포 개수 규모에서는 무해하지만, 레포 수가 매우 커지면(수만 개 이상) 메모리 사용을 재검토. 간단한 완화책(예: 백필 완료 후 락 제거, 다만 그러면 레이스 윈도우가 다시 열림 — 정확성과 트레이드오프)이 필요해지면 그때 설계. (문구 정정: `docs/reviews/week6-feature-sections.md` §3 발견 #2)
+
+## 실사용 중 발견 — Sonnet 생성 500 (NPE) 픽스에서 나온 후속 (2026-07-21)
+
+- **[동일 하드닝 필요] `HaikuSummaryClient`/`HaikuHierarchicalSummaryClient`/`HaikuFeatureExtractionClient`도 같은 "첫 블록=텍스트 가정" 취약점 가능성** — 이번에 `SonnetGenerationClient`에서 실제로 터진 버그(응답 `content` 배열에 `type=="text"`가 아니거나 `text==null`인 블록이 섞여 오면 `.get(0).text().strip()`이 NPE)와 동일한 패턴이 세 Haiku 클라이언트에도 있을 가능성이 있다. 이번 세션은 다른 에이전트가 그 파일들을 리뷰 중이라 **의도적으로 건드리지 않았음** — 각 클라이언트의 응답 파싱이 `content.get(0)`(또는 동등한 방식)을 텍스트로 가정하는지 확인하고, 필요시 `SonnetGenerationClient`와 같은 방식(순서 유지 필터링 + 빈 결과 시 명확한 예외)으로 하드닝할 것.
+- **[비용 로깅 사각, 잔여]** `SonnetGenerationClient.generate`가 "텍스트 블록 전무"로 `IllegalStateException`을 던지는 경로는, 이미 Anthropic 호출 자체는 성공해 입력·출력 토큰이 과금된 뒤이지만(`response.usage()`는 파싱까지 끝난 상태) 예외가 `GenerationResult`를 만들기 전에 던져지므로 `GenerationService`→`MaterialWriter.write(...)`가 실행되지 않아 `llm_call_log`에 이 유료 호출이 기록되지 않는다. Week 4 백로그에 이미 있는 Haiku "공백 요약" 사각(§Week 2 절, "[W4 비용] 공백 요약을...")과 동일한 클래스의 문제. 이번 수정 범위는 `SonnetGenerationClient.java`(+테스트)로 한정돼 있어 `MaterialWriter`/`GenerationService`를 건드리는 진짜 수정(예: 파싱 실패 시에도 `usage` 기반 비용을 기록하도록 실패 경로를 재설계)은 하지 않음 — 후속 슬라이스로 필요.
+- **[미약] `IllegalStateException`이 `ApiExceptionHandler`에 매핑되어 있지 않음** — `SonnetGenerationClient`의 "content 없음"/"텍스트 없음" 두 예외 모두, 그리고 이미 존재하던 `GenerationService`의 "빈 청크"/"공백 콘텐츠" 체크도 전부 `IllegalStateException`이라 `ApiExceptionHandler`에 안 걸리고 Spring 기본 500(제네릭 "Internal Server Error")으로 나간다. 이번 수정으로 최소한 NPE(스택트레이스만 있고 원인 메시지 없음)는 더는 안 나고 서버 로그에 명확한 원인 메시지가 남지만, 클라이언트에게 나가는 응답 자체는 여전히 제네릭 500이다. 범위 제한상 `ApiExceptionHandler`/`MaterialController`는 건드리지 않았음 — 후속으로 전용 예외 타입(예: `GenerationFailedException`) 도입 + 502(Bad Gateway, 업스트림 LLM 문제)로 매핑하는 별도 슬라이스 검토.
+
+## Week 6 세션 중 신규 제안 (park, 2026-07-21)
+
+- **생성 요청 전 예상 비용(estimated cost) 표시** — 사용자가 `POST .../materials`로 학습자료 생성을 누르기 전에,
+  대략적인 예상 비용(Sonnet 입력·출력 토큰 추정치 기반)을 프론트에 미리 보여주는 UX. 계측 인프라(`LlmCostCalculator`,
+  `llm_call_log.estimated_cost`, `GET /repositories/{id}/cost`)는 이미 있으나, "생성 전" 추정은 아직 실제 프롬프트를
+  구성하기 전이라 입력 토큰 수를 정확히 알 수 없다는 난점이 있다(RAG로 끌어올 청크 수·크기가 요청 시점까지 미정) —
+  근사치(예: 과거 유사 요청 평균, 또는 상한 캡 기준 최악 추정)로 시작하는 접근 검토 필요. 신규 LLM 호출은 아니지만
+  (순수 추정 로직), UX·계산 방식 설계가 필요해 이번 세션엔 착수하지 않고 park만 함(사용자 제안, 2026-07-21).
 
 ## Phase 2 — 수익화 (park, 2026-07-21)
 

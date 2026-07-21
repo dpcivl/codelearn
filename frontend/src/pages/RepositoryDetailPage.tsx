@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatusBadge } from '../components/StatusBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/RequestState';
-import { getRepository } from '../api/repositories';
+import { getRepository, getRepositorySections } from '../api/repositories';
 import { listMaterials, generateMaterial } from '../api/materials';
 import { getRepositoryCost, formatUsd } from '../api/cost';
 import { useFetch } from '../hooks/useFetch';
@@ -14,6 +14,19 @@ import styles from './RepositoryDetailPage.module.css';
 // polling load (design doc §②-4 risk table: PK-only lookups, negligible DB cost at v0
 // scale, but still not aggressive).
 const POLL_INTERVAL_MS = 4000;
+
+// Curated free-text style labels sent to the backend as-is (design doc
+// week6-generation-ux.md §②B): materialType has no server-side enum/branching -- these
+// strings are inserted verbatim into the generation prompt as a soft style instruction.
+// Descriptive labels (not short keywords) give the model a clearer style signal. All are
+// well under MaterialController.MAX_MATERIAL_TYPE_LENGTH (64 chars).
+const MATERIAL_TYPE_OPTIONS = [
+  '설명형 (개념과 동작 원리를 차근차근 설명)',
+  '요약형 (핵심만 간결하게 정리)',
+  '실습 워크스루 (코드를 따라가며 단계별로 설명)',
+  'Q&A 형식 (예상 질문과 답변 형태로 구성)',
+];
+const CUSTOM_MATERIAL_TYPE = 'custom';
 
 export function RepositoryDetailPage() {
   const { repositoryId } = useParams<{ repositoryId: string }>();
@@ -38,15 +51,26 @@ export function RepositoryDetailPage() {
     () => (invalidId ? Promise.reject(new Error('잘못된 레포 ID입니다.')) : getRepositoryCost(id)),
     [id],
   );
+  // Read-only section-candidate suggestions (design §②A). Deliberately not surfaced as a
+  // blocking error state -- if this fails or comes back empty, the form still works with
+  // free-text-only input (no candidate chips shown).
+  const sectionsState = useFetch(
+    () => (invalidId ? Promise.reject(new Error('잘못된 레포 ID입니다.')) : getRepositorySections(id)),
+    [id],
+  );
 
   const isPolling = repoState.data?.status === 'PENDING' || repoState.data?.status === 'INDEXING';
   usePolling(repoState.refetch, POLL_INTERVAL_MS, isPolling);
 
   const [section, setSection] = useState('');
-  const [materialType, setMaterialType] = useState('');
+  const [materialTypeOption, setMaterialTypeOption] = useState('');
+  const [customMaterialType, setCustomMaterialType] = useState('');
   const [showConfirm, setShowConfirm] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const effectiveMaterialType =
+    materialTypeOption === CUSTOM_MATERIAL_TYPE ? customMaterialType.trim() : materialTypeOption;
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -63,10 +87,11 @@ export function RepositoryDetailPage() {
     try {
       const created = await generateMaterial(id, {
         section: section.trim(),
-        materialType: materialType.trim() || undefined,
+        materialType: effectiveMaterialType || undefined,
       });
       setSection('');
-      setMaterialType('');
+      setMaterialTypeOption('');
+      setCustomMaterialType('');
       navigate(`/repositories/${id}/materials/${created.id}`);
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : '학습자료 생성에 실패했습니다.');
@@ -134,6 +159,24 @@ export function RepositoryDetailPage() {
         </p>
         <div className={styles.formRow}>
           <label htmlFor="material-section">section</label>
+          {sectionsState.loading && (
+            <p className={styles.metaSub}>학습 주제 후보 불러오는 중... (최초 1회 분석이 걸릴 수 있습니다)</p>
+          )}
+          {sectionsState.data && sectionsState.data.length > 0 && (
+            <div className={styles.sectionChips}>
+              {sectionsState.data.map((candidate, index) => (
+                <button
+                  key={`${candidate.label}-${index}`}
+                  type="button"
+                  className={styles.sectionChip}
+                  title={candidate.description ?? undefined}
+                  onClick={() => setSection(candidate.label)}
+                >
+                  {candidate.label}
+                </button>
+              ))}
+            </div>
+          )}
           <input
             id="material-section"
             type="text"
@@ -144,12 +187,34 @@ export function RepositoryDetailPage() {
         </div>
         <div className={styles.formRow}>
           <label htmlFor="material-type">materialType (선택)</label>
-          <input
+          <select
             id="material-type"
-            type="text"
-            value={materialType}
-            onChange={(e) => setMaterialType(e.target.value)}
-          />
+            value={materialTypeOption}
+            onChange={(e) => setMaterialTypeOption(e.target.value)}
+          >
+            <option value="">선택 안 함 (기본)</option>
+            {MATERIAL_TYPE_OPTIONS.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+            <option value={CUSTOM_MATERIAL_TYPE}>직접 입력</option>
+          </select>
+          {materialTypeOption === CUSTOM_MATERIAL_TYPE && (
+            <>
+              {/* Accessibility fix (docs/reviews/week6-generation-ux.md §2-1): a bare
+                  placeholder is not an accessible name -- pair the input with a real
+                  <label>, same as every other form field on this page. */}
+              <label htmlFor="material-type-custom">학습자료 스타일 직접 입력</label>
+              <input
+                id="material-type-custom"
+                type="text"
+                placeholder="원하는 학습자료 스타일을 직접 입력하세요"
+                value={customMaterialType}
+                onChange={(e) => setCustomMaterialType(e.target.value)}
+              />
+            </>
+          )}
         </div>
         {submitError && <ErrorState message={submitError} />}
         <button

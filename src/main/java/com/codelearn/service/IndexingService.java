@@ -12,6 +12,8 @@ import com.codelearn.indexing.FileCollector;
 import com.codelearn.indexing.LanguageDetector;
 import com.codelearn.indexing.RepositorySource;
 import com.codelearn.llm.EmbeddingBatchResult;
+import com.codelearn.llm.FeatureExtractionClient;
+import com.codelearn.llm.FeatureExtractionResult;
 import com.codelearn.llm.HierarchicalSummaryClient;
 import com.codelearn.llm.SummarizationClient;
 import com.codelearn.llm.SummaryResult;
@@ -72,6 +74,7 @@ public class IndexingService {
     private final SummarizationClient summarizationClient;
     private final VoyageEmbeddingClient voyageEmbeddingClient;
     private final HierarchicalSummaryClient hierarchicalSummaryClient;
+    private final FeatureExtractionClient featureExtractionClient;
     private final FileCollector fileCollector;
     private final Chunker chunker;
 
@@ -85,7 +88,8 @@ public class IndexingService {
                             HierarchicalSummaryIndexWriter hierarchicalSummaryIndexWriter,
                             SummarizationClient summarizationClient,
                             VoyageEmbeddingClient voyageEmbeddingClient,
-                            HierarchicalSummaryClient hierarchicalSummaryClient) {
+                            HierarchicalSummaryClient hierarchicalSummaryClient,
+                            FeatureExtractionClient featureExtractionClient) {
         this.repositoryRepository = repositoryRepository;
         this.sourceFileRepository = sourceFileRepository;
         this.fileSummaryRepository = fileSummaryRepository;
@@ -97,6 +101,7 @@ public class IndexingService {
         this.summarizationClient = summarizationClient;
         this.voyageEmbeddingClient = voyageEmbeddingClient;
         this.hierarchicalSummaryClient = hierarchicalSummaryClient;
+        this.featureExtractionClient = featureExtractionClient;
         this.fileCollector = new FileCollector();
         this.chunker = new Chunker();
     }
@@ -302,7 +307,11 @@ public class IndexingService {
             // keep describing modules that no longer exist; clear it instead. The repo
             // still indexed successfully, so it stays READY -- just with no summary.
             if (repository.getRepoSummaryText() != null) {
+                // Week 6: any previously-extracted features would now describe modules
+                // that no longer exist -- clear them alongside the summary they were
+                // derived from (design doc week6-feature-sections.md §②C).
                 hierarchicalSummaryIndexWriter.clearRepositorySummary(repository);
+                hierarchicalSummaryIndexWriter.clearRepoFeatures(repository);
             }
             return;
         }
@@ -315,9 +324,39 @@ public class IndexingService {
             SummaryResult result =
                     hierarchicalSummaryClient.summarizeRepository(repository.getIdentifier(), texts);
             hierarchicalSummaryIndexWriter.writeRepositorySummary(repository, result);
+            // Week 6: only reached once the repository summary write above has actually
+            // succeeded (design §②C) -- the feature extraction input is that same fresh
+            // summary text plus the module summaries this pass just used, no extra query.
+            extractAndWriteFeatures(repository, result, texts);
         } catch (Exception repoSummaryFailure) {
             log.warn("Skipping repository summary for '{}' after failure",
                     repository.getIdentifier(), repoSummaryFailure);
+        }
+    }
+
+    /**
+     * Week 6 pass (iii): extracts and persists "feature/topic" candidates from the
+     * repository summary that was just (re)written, plus the module summaries this pass
+     * used (design doc week6-feature-sections.md §②C/§②E). Isolated in its own try/catch,
+     * same pattern as every other per-step failure in this method (design §②E's stated
+     * intent: this step failing must never roll back the repository summary that was just
+     * successfully written, nor fail the indexing run).
+     */
+    private void extractAndWriteFeatures(Repository repository, SummaryResult repoSummaryResult,
+                                          List<String> moduleSummaryTexts) {
+        try {
+            // Slow external call — deliberately outside any @Transactional scope (R9).
+            FeatureExtractionResult extraction = featureExtractionClient.extractFeatures(
+                    repository.getIdentifier(), repoSummaryResult.summaryText(), moduleSummaryTexts);
+            // Always logged, even if parsing below yields zero features (design §②E: cost
+            // narrative completeness must not depend on parse success).
+            hierarchicalSummaryIndexWriter.logFeatureExtractionCall(repository, extraction);
+            if (!extraction.features().isEmpty()) {
+                hierarchicalSummaryIndexWriter.writeRepoFeatures(repository, extraction.features());
+            }
+        } catch (Exception featureExtractionFailure) {
+            log.warn("Skipping feature extraction for '{}' after failure",
+                    repository.getIdentifier(), featureExtractionFailure);
         }
     }
 

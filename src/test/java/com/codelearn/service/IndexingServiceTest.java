@@ -15,6 +15,7 @@ import com.codelearn.domain.CodeChunk;
 import com.codelearn.domain.FileSummary;
 import com.codelearn.domain.LlmCallLog;
 import com.codelearn.domain.ModuleSummary;
+import com.codelearn.domain.RepoFeature;
 import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
 import com.codelearn.domain.SourceFile;
@@ -22,6 +23,9 @@ import com.codelearn.indexing.GitCloneSource;
 import com.codelearn.indexing.LocalPathSource;
 import com.codelearn.indexing.RepositorySource;
 import com.codelearn.llm.EmbeddingBatchResult;
+import com.codelearn.llm.ExtractedFeature;
+import com.codelearn.llm.FeatureExtractionClient;
+import com.codelearn.llm.FeatureExtractionResult;
 import com.codelearn.llm.HierarchicalSummaryClient;
 import com.codelearn.llm.LlmCostCalculator;
 import com.codelearn.llm.SummarizationClient;
@@ -31,6 +35,7 @@ import com.codelearn.repository.CodeChunkRepository;
 import com.codelearn.repository.FileSummaryRepository;
 import com.codelearn.repository.LlmCallLogRepository;
 import com.codelearn.repository.ModuleSummaryRepository;
+import com.codelearn.repository.RepoFeatureRepository;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.repository.SourceFileRepository;
 import java.io.IOException;
@@ -85,6 +90,9 @@ class IndexingServiceTest {
     private ModuleSummaryRepository moduleSummaryRepository;
 
     @Autowired
+    private RepoFeatureRepository repoFeatureRepository;
+
+    @Autowired
     private LlmCostCalculator llmCostCalculator;
 
     @MockBean
@@ -101,6 +109,14 @@ class IndexingServiceTest {
     @MockBean
     private HierarchicalSummaryClient hierarchicalSummaryClient;
 
+    // Week 6: same mocking discipline as the other three LLM clients above -- no test in
+    // this class ever makes a real feature-extraction call or spends a real token. Defaults
+    // to an empty feature list (see stubExternalCalls() below) so every existing test's
+    // MODULE_SUMMARY/REPO_SUMMARY-focused assertions are unaffected by this new pass; tests
+    // that specifically care about feature extraction re-stub as needed.
+    @MockBean
+    private FeatureExtractionClient featureExtractionClient;
+
     @BeforeEach
     void stubExternalCalls() {
         when(voyageEmbeddingClient.embed(anyList())).thenAnswer(invocation -> {
@@ -112,6 +128,8 @@ class IndexingServiceTest {
                 .thenReturn(new SummaryResult("a module summary", "haiku-test", 20, 10));
         when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
                 .thenReturn(new SummaryResult("a repository summary", "haiku-test", 30, 15));
+        when(featureExtractionClient.extractFeatures(anyString(), anyString(), anyList()))
+                .thenReturn(new FeatureExtractionResult(List.of(), "haiku-test", 5, 2));
     }
 
     @Test
@@ -159,6 +177,11 @@ class IndexingServiceTest {
                 .isEqualTo(1);
         assertThat(logsForRepo.stream().filter(l -> "REPO_SUMMARY".equals(l.getPurpose())).count())
                 .isEqualTo(1);
+        // Week 6: feature extraction fires once, right after the repo summary that was just
+        // (re)written (design doc week6-feature-sections.md §②C) -- default stub returns no
+        // features, but the call (and hence the log row) still happens exactly once.
+        assertThat(logsForRepo.stream().filter(l -> "FEATURE_EXTRACTION".equals(l.getPurpose())).count())
+                .isEqualTo(1);
         assertThat(logsForRepo).allSatisfy(l -> assertThat(l.getEstimatedCost()).isNull()); // deferred to W4
     }
 
@@ -184,6 +207,9 @@ class IndexingServiceTest {
         verify(voyageEmbeddingClient, times(SAMPLE_REPO_FILE_COUNT)).embed(anyList());
         verify(hierarchicalSummaryClient, times(1)).summarizeModule(anyString(), anyList());
         verify(hierarchicalSummaryClient, times(1)).summarizeRepository(anyString(), anyList());
+        // Week 6: feature extraction shares the repo-summary regeneration trigger (design
+        // §②C) -- a fully-unchanged reindex must make zero feature-extraction calls too.
+        verify(featureExtractionClient, times(1)).extractFeatures(anyString(), anyString(), anyList());
     }
 
     @Test
@@ -910,6 +936,138 @@ class IndexingServiceTest {
         // must not have been rolled back by it (they are separate @Transactional calls).
         assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), ""))
                 .isPresent();
+    }
+
+    // --- Week 6 tests added by agent-a-coder (feature extraction, design doc
+    // week6-feature-sections.md §⑥.3) ---
+
+    @Test
+    void firstIndexPersistsExtractedFeaturesInDisplayOrder(@TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        when(featureExtractionClient.extractFeatures(anyString(), anyString(), anyList()))
+                .thenReturn(new FeatureExtractionResult(
+                        List.of(new ExtractedFeature("Calculator Logic", "Arithmetic operations"),
+                                new ExtractedFeature("Utility Helpers", "Shared helper functions")),
+                        "haiku-test", 40, 15));
+        copySampleRepo(repoDir);
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        List<RepoFeature> features = repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId());
+        assertThat(features).extracting(RepoFeature::getLabel)
+                .containsExactly("Calculator Logic", "Utility Helpers");
+        assertThat(features).extracting(RepoFeature::getDisplayOrder).containsExactly(0, 1);
+    }
+
+    @Test
+    void changedFileRegeneratesRepoSummaryAndReplacesFeaturesWithTheNewSet(@TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        java.util.concurrent.atomic.AtomicInteger callCount = new java.util.concurrent.atomic.AtomicInteger();
+        when(featureExtractionClient.extractFeatures(anyString(), anyString(), anyList())).thenAnswer(invocation -> {
+            int call = callCount.incrementAndGet();
+            return new FeatureExtractionResult(
+                    List.of(new ExtractedFeature("Feature v" + call, "desc v" + call)), "haiku-test", 10, 5);
+        });
+        copySampleRepo(repoDir);
+        String identifier = LocalPathSource.identifierFor(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId()))
+                .extracting(RepoFeature::getLabel).containsExactly("Feature v1");
+
+        Files.writeString(repoDir.resolve("Calculator.java"),
+                "package sample;\npublic class Calculator { public int multiply(int a, int b) { return a * b; } }\n");
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        verify(featureExtractionClient, times(2)).extractFeatures(anyString(), anyString(), anyList());
+        List<RepoFeature> features = repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId());
+        assertThat(features).extracting(RepoFeature::getLabel).containsExactly("Feature v2");
+        assertThat(features).noneMatch(f -> f.getLabel().equals("Feature v1"));
+    }
+
+    @Test
+    void featureExtractionIsNeverCalledWhenTheRepoSummaryCallItselfFails(@TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenThrow(new RuntimeException("simulated Haiku failure at repo level"));
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        verify(featureExtractionClient, times(0)).extractFeatures(anyString(), anyString(), anyList());
+        assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId())).isEmpty();
+    }
+
+    @Test
+    void deletingAllFilesAlsoClearsAnyPreviouslyExtractedFeatures(@TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        when(featureExtractionClient.extractFeatures(anyString(), anyString(), anyList()))
+                .thenReturn(new FeatureExtractionResult(
+                        List.of(new ExtractedFeature("Solo Feature", "desc")), "haiku-test", 10, 5));
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId())).isNotEmpty();
+
+        Files.delete(repoDir.resolve("Solo.java"));
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId())).isEmpty();
+        // Week 6 critical-fix: the marker tracked "attempted for the now-gone summary" and
+        // must reset too, otherwise a later reindex that regains a summary would still look
+        // "already attempted" to RepoFeatureService's lazy path even though no extraction ran
+        // for the new summary.
+        Repository afterClear = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(afterClear.getFeaturesExtractedAt()).isNull();
+    }
+
+    @Test
+    void featureExtractionFailureIsIsolatedAndDoesNotAffectRepositoryStatusOrTheRepoSummary(
+            @TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        when(featureExtractionClient.extractFeatures(anyString(), anyString(), anyList()))
+                .thenThrow(new RuntimeException("simulated feature extraction failure"));
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(repository.getRepoSummaryText()).isNotNull(); // untouched by the feature-extraction failure
+        assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId())).isEmpty();
+        // Week 6 critical-fix: extractFeatures() itself threw -- logFeatureExtractionCall (and
+        // therefore the features_extracted_at marker write) is never reached, so a later
+        // RepoFeatureService.getSections() lazy backfill for this repo is still allowed to
+        // retry rather than being permanently locked out by a hard/transient failure.
+        assertThat(repository.getFeaturesExtractedAt()).isNull();
+    }
+
+    @Test
+    void emptyOrUnparsedFeatureExtractionResultLeavesRepoFeatureUntouchedButStillSucceeds(
+            @TempDir Path repoDir) throws Exception {
+        // Default stubExternalCalls() already returns an empty feature list -- this test
+        // pins that the run still reaches READY and simply leaves repo_feature empty,
+        // rather than treating "zero features parsed" as any kind of failure.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(repoFeatureRepository.findByRepositoryIdOrderByDisplayOrder(repository.getId())).isEmpty();
+        // Week 6 critical-fix: extractFeatures() DID return successfully here (just with zero
+        // features) -- the marker must be set so a later lazy backfill for this repo does not
+        // re-pay for the same "nothing to extract" answer on every GET.
+        assertThat(repository.getFeaturesExtractedAt()).isNotNull();
     }
 
     private static void runGit(Path workingDir, String... args) throws IOException, InterruptedException {

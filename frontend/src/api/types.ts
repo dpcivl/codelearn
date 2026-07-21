@@ -44,6 +44,16 @@ export interface MaterialGenerateRequest {
   materialType?: string;
 }
 
+/**
+ * `web.dto.FeatureSectionResponse` -- `GET /repositories/{id}/sections` list item (design
+ * doc week6-feature-sections.md §②F). Replaces the earlier week6-generation-ux.md draft's
+ * plain `string[]` of module paths.
+ */
+export interface FeatureSectionResponse {
+  label: string;
+  description: string | null;
+}
+
 // BigDecimal fields (design doc §②-4 note): Jackson serializes java.math.BigDecimal as a
 // plain JSON number by default, but the exact decimal-place count is not a frontend
 // contract worth hardcoding -- typed as `number | string | null` and always run through

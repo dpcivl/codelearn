@@ -11,6 +11,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.codelearn.domain.RepoFeature;
 import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
 import com.codelearn.indexing.GitCloneSource;
@@ -20,6 +21,8 @@ import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.service.DuplicateIndexingException;
 import com.codelearn.service.IndexingTriggerService;
 import com.codelearn.service.LocalSourceProperties;
+import com.codelearn.service.RepoFeatureService;
+import com.codelearn.service.RepositoryNotFoundException;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -57,6 +60,9 @@ class RepositoryControllerTest {
 
     @MockBean
     private LocalSourceProperties localSourceProperties;
+
+    @MockBean
+    private RepoFeatureService repoFeatureService;
 
     // Default stub matching application.yml's local-dev defaults (enabled=true, no base
     // directory restriction) -- design §0.5's "existing LOCAL test stays green" claim
@@ -230,6 +236,60 @@ class RepositoryControllerTest {
 
         mockMvc.perform(get("/repositories/999"))
                 .andExpect(status().isNotFound());
+    }
+
+    // --- Week 6: GET /repositories/{id}/sections (feature-based section suggestions,
+    // design doc week6-feature-sections.md §②F) ---
+    //
+    // The controller's own responsibility here is now just "call RepoFeatureService, map
+    // RepoFeature -> FeatureSectionResponse" -- the READY/no-summary/backfill-guard logic
+    // this endpoint used to implement directly (module-path version) now lives in
+    // RepoFeatureService and is covered by RepoFeatureServiceTest instead.
+
+    @Test
+    void sectionsReturnsFeaturesInDisplayOrderAsLabelAndDescription() throws Exception {
+        Repository repository = repositoryWithId(7L, "octocat/hello-world", RepositoryStatus.READY, null);
+        when(repoFeatureService.getSections(7L)).thenReturn(java.util.List.of(
+                new RepoFeature(repository, "User Authentication", "Login and session handling", 0),
+                new RepoFeature(repository, "Webhook Processing", "Incoming webhook handlers", 1)));
+
+        mockMvc.perform(get("/repositories/7/sections"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].label").value("User Authentication"))
+                .andExpect(jsonPath("$[0].description").value("Login and session handling"))
+                .andExpect(jsonPath("$[1].label").value("Webhook Processing"))
+                .andExpect(jsonPath("$[1].description").value("Incoming webhook handlers"));
+    }
+
+    @Test
+    void sectionsRendersANullDescriptionAsJsonNullNotAnError() throws Exception {
+        Repository repository = repositoryWithId(11L, "octocat/hello-world", RepositoryStatus.READY, null);
+        when(repoFeatureService.getSections(11L)).thenReturn(java.util.List.of(
+                new RepoFeature(repository, "No Description Feature", null, 0)));
+
+        mockMvc.perform(get("/repositories/11/sections"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].label").value("No Description Feature"))
+                .andExpect(jsonPath("$[0].description").doesNotExist());
+    }
+
+    @Test
+    void sectionsReturns404WhenRepositoryDoesNotExist() throws Exception {
+        when(repoFeatureService.getSections(999L)).thenThrow(new RepositoryNotFoundException(999L));
+
+        mockMvc.perform(get("/repositories/999/sections"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void sectionsReturnsEmptyArrayWhenTheRepositoryHasNoFeaturesYet() throws Exception {
+        when(repoFeatureService.getSections(8L)).thenReturn(java.util.List.of());
+
+        mockMvc.perform(get("/repositories/8/sections"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray())
+                .andExpect(jsonPath("$").isEmpty());
     }
 
     // --- Week 6 minimal-UI: GET /repositories (list) ---
