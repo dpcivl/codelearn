@@ -149,6 +149,11 @@ export function RepositoryListPage() {
               >
                 <td data-label="identifier" className={styles.identifierCell}>
                   {repo.identifier}
+                  {repo.status === 'FAILED' && repo.errorMessage && (
+                    <div className={styles.errorSubtext} title={repo.errorMessage}>
+                      {repo.errorMessage}
+                    </div>
+                  )}
                 </td>
                 <td data-label="status">
                   <StatusBadge status={repo.status} />
