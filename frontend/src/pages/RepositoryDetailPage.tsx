@@ -6,6 +6,7 @@ import { EmptyState, ErrorState, LoadingState } from '../components/RequestState
 import { getRepository, getRepositoryProgress, getRepositorySections } from '../api/repositories';
 import { listMaterials, generateMaterial } from '../api/materials';
 import { getRepositoryCost, formatUsd } from '../api/cost';
+import { getGenerationEstimate } from '../api/generationEstimate';
 import { useFetch } from '../hooks/useFetch';
 import { usePolling } from '../hooks/usePolling';
 import type { IndexingProgressResponse } from '../api/types';
@@ -79,6 +80,17 @@ export function RepositoryDetailPage() {
     [id],
   );
 
+  const isReady = repoState.data?.status === 'READY';
+  // Pre-generation cost ceiling (design doc generation-cost-estimate.md §②) -- fetched
+  // once when the repository becomes READY, not re-fetched per keystroke in the `section`
+  // field (this value does not depend on `section`: computing it never embeds a query,
+  // see the backend design doc's constraint ①). Same conditional-fetch shape as
+  // `progressState` below.
+  const estimateState = useFetch(
+    () => (invalidId || !isReady ? Promise.resolve(null) : getGenerationEstimate(id)),
+    [id, isReady],
+  );
+
   const isPolling = repoState.data?.status === 'PENDING' || repoState.data?.status === 'INDEXING';
   usePolling(repoState.refetch, POLL_INTERVAL_MS, isPolling);
 
@@ -102,6 +114,16 @@ export function RepositoryDetailPage() {
 
   const effectiveMaterialType =
     materialTypeOption === CUSTOM_MATERIAL_TYPE ? customMaterialType.trim() : materialTypeOption;
+
+  // Shown in two places (design §②): the generation form's caption and the ConfirmDialog
+  // warning text. Both already-loaded values (estimateState/costState) are reused as-is --
+  // no new fetch triggered by opening the dialog. `null` when the estimate has not
+  // resolved yet (loading/failed/not READY), matching this page's existing gating for the
+  // "생성" button itself.
+  const estimateCaption = estimateState.data
+    ? `예상 비용 ≤ ${formatUsd(estimateState.data.maxEstimatedCostUsd)} (최대 추정치, 실제는 보통 더 낮음) ` +
+      `· 참고: 지금까지 평균 실제 생성 비용 ${formatUsd(costState.data?.avgGenerationCostPerMaterialUsd ?? null)}`
+    : null;
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -207,6 +229,7 @@ export function RepositoryDetailPage() {
         <p className={styles.warningNote}>
           경고: 이 작업은 Claude(Sonnet) 생성 API를 1회 호출합니다. 실비용이 발생합니다.
         </p>
+        {estimateCaption && <p className={styles.metaSub}>{estimateCaption}</p>}
         <div className={styles.formRow}>
           <label htmlFor="material-section">section</label>
           {sectionsState.loading && (
@@ -282,7 +305,10 @@ export function RepositoryDetailPage() {
       {showConfirm && (
         <ConfirmDialog
           title="학습자료 생성 확인"
-          warning="경고: 이 작업은 Claude(Sonnet) 생성 API를 1회 호출합니다. 실비용이 발생합니다."
+          warning={
+            '경고: 이 작업은 Claude(Sonnet) 생성 API를 1회 호출합니다. 실비용이 발생합니다.' +
+            (estimateCaption ? ` ${estimateCaption}` : '')
+          }
           confirmLabel="생성 (실비용 발생)"
           onConfirm={handleConfirm}
           onCancel={() => setShowConfirm(false)}

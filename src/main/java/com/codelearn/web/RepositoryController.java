@@ -6,12 +6,14 @@ import com.codelearn.indexing.GitCloneSource;
 import com.codelearn.indexing.LocalPathSource;
 import com.codelearn.indexing.RepositorySource;
 import com.codelearn.repository.RepositoryRepository;
+import com.codelearn.service.GenerationEstimateService;
 import com.codelearn.service.IndexingProgressService;
 import com.codelearn.service.IndexingTriggerService;
 import com.codelearn.service.LocalSourceProperties;
 import com.codelearn.service.RepoFeatureService;
 import com.codelearn.service.RepositoryNotFoundException;
 import com.codelearn.web.dto.FeatureSectionResponse;
+import com.codelearn.web.dto.GenerationEstimateResponse;
 import com.codelearn.web.dto.IndexingProgressResponse;
 import com.codelearn.web.dto.RepositoryCreateRequest;
 import com.codelearn.web.dto.RepositoryResponse;
@@ -42,17 +44,20 @@ public class RepositoryController {
     private final LocalSourceProperties localSourceProperties;
     private final RepoFeatureService repoFeatureService;
     private final IndexingProgressService indexingProgressService;
+    private final GenerationEstimateService generationEstimateService;
 
     public RepositoryController(IndexingTriggerService indexingTriggerService,
                                  RepositoryRepository repositoryRepository,
                                  LocalSourceProperties localSourceProperties,
                                  RepoFeatureService repoFeatureService,
-                                 IndexingProgressService indexingProgressService) {
+                                 IndexingProgressService indexingProgressService,
+                                 GenerationEstimateService generationEstimateService) {
         this.indexingTriggerService = indexingTriggerService;
         this.repositoryRepository = repositoryRepository;
         this.localSourceProperties = localSourceProperties;
         this.repoFeatureService = repoFeatureService;
         this.indexingProgressService = indexingProgressService;
+        this.generationEstimateService = generationEstimateService;
     }
 
     @PostMapping
@@ -120,6 +125,22 @@ public class RepositoryController {
     @GetMapping("/{id}/progress")
     public ResponseEntity<IndexingProgressResponse> progress(@PathVariable Long id) {
         return ResponseEntity.ok(indexingProgressService.buildProgress(id));
+    }
+
+    /**
+     * Pre-generation "worst-case ceiling" cost for one {@code POST
+     * /repositories/{id}/materials} call on this repository (design doc
+     * generation-cost-estimate.md §②) -- shown to the user BEFORE they trigger the real,
+     * actually-billed Sonnet call. Read-only: {@link GenerationEstimateService} computes
+     * this entirely from already-stored DB rows and config, spending no LLM/embedding
+     * call. Same preconditions/exceptions as the real generation call
+     * ({@code RepositoryNotFoundException}/404, {@code RepositoryNotReadyException}/409,
+     * {@code NoIndexedContentException}/409) since a ceiling for a generation that would
+     * itself be rejected is meaningless.
+     */
+    @GetMapping("/{id}/generation-estimate")
+    public ResponseEntity<GenerationEstimateResponse> generationEstimate(@PathVariable Long id) {
+        return ResponseEntity.ok(generationEstimateService.estimate(id));
     }
 
     /**

@@ -19,11 +19,15 @@ import com.codelearn.indexing.LocalPathSource;
 import com.codelearn.indexing.RepositorySource;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.service.DuplicateIndexingException;
+import com.codelearn.service.GenerationEstimateService;
 import com.codelearn.service.IndexingProgressService;
 import com.codelearn.service.IndexingTriggerService;
 import com.codelearn.service.LocalSourceProperties;
+import com.codelearn.service.NoIndexedContentException;
 import com.codelearn.service.RepoFeatureService;
 import com.codelearn.service.RepositoryNotFoundException;
+import com.codelearn.service.RepositoryNotReadyException;
+import com.codelearn.web.dto.GenerationEstimateResponse;
 import com.codelearn.web.dto.IndexingProgressResponse;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -68,6 +72,9 @@ class RepositoryControllerTest {
 
     @MockBean
     private IndexingProgressService indexingProgressService;
+
+    @MockBean
+    private GenerationEstimateService generationEstimateService;
 
     // Default stub matching application.yml's local-dev defaults (enabled=true, no base
     // directory restriction) -- design §0.5's "existing LOCAL test stays green" claim
@@ -308,6 +315,60 @@ class RepositoryControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.phase").doesNotExist())
                 .andExpect(jsonPath("$.lastActivityAt").doesNotExist());
+    }
+
+    // --- generation-cost-estimate.md §②: GET /repositories/{id}/generation-estimate ---
+
+    @Test
+    void generationEstimateReturns200WithTheServiceResponseBody() throws Exception {
+        GenerationEstimateResponse response = new GenerationEstimateResponse(
+                16L, "claude-sonnet-5", 8, 4200, 8000, new java.math.BigDecimal("0.132600"));
+        when(generationEstimateService.estimate(16L)).thenReturn(response);
+
+        mockMvc.perform(get("/repositories/16/generation-estimate"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.repositoryId").value(16))
+                .andExpect(jsonPath("$.model").value("claude-sonnet-5"))
+                .andExpect(jsonPath("$.topK").value(8))
+                .andExpect(jsonPath("$.maxInputTokens").value(4200))
+                .andExpect(jsonPath("$.maxOutputTokens").value(8000))
+                .andExpect(jsonPath("$.maxEstimatedCostUsd").value(0.1326));
+    }
+
+    @Test
+    void generationEstimateReturns404WhenTheRepositoryDoesNotExist() throws Exception {
+        when(generationEstimateService.estimate(999L)).thenThrow(new RepositoryNotFoundException(999L));
+
+        mockMvc.perform(get("/repositories/999/generation-estimate"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void generationEstimateReturns409WhenTheRepositoryIsNotReady() throws Exception {
+        when(generationEstimateService.estimate(17L))
+                .thenThrow(new RepositoryNotReadyException(17L, RepositoryStatus.INDEXING));
+
+        mockMvc.perform(get("/repositories/17/generation-estimate"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void generationEstimateReturns409WhenTheRepositoryHasNoIndexedContent() throws Exception {
+        when(generationEstimateService.estimate(18L)).thenThrow(new NoIndexedContentException(18L));
+
+        mockMvc.perform(get("/repositories/18/generation-estimate"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void generationEstimateRendersANullMaxEstimatedCostAsJsonNullNotAnError() throws Exception {
+        GenerationEstimateResponse response = new GenerationEstimateResponse(
+                19L, "unpriced-model", 8, 1000, 8000, null);
+        when(generationEstimateService.estimate(19L)).thenReturn(response);
+
+        mockMvc.perform(get("/repositories/19/generation-estimate"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.maxEstimatedCostUsd").doesNotExist());
     }
 
     // --- Week 6: GET /repositories/{id}/sections (feature-based section suggestions,

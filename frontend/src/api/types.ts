@@ -128,6 +128,21 @@ export interface CostReportResponse {
   avgGenerationCostPerMaterialUsd: UsdAmount;
 }
 
+/**
+ * `web.dto.GenerationEstimateResponse` -- `GET /repositories/{id}/generation-estimate`
+ * (design doc generation-cost-estimate.md §②). A worst-case ceiling (never exceeded by
+ * the real generation call), NOT an average and NOT `CostReportResponse`'s measured
+ * spend -- kept as a fully separate type on purpose (design §③).
+ */
+export interface GenerationEstimateResponse {
+  repositoryId: number;
+  model: string;
+  topK: number;
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  maxEstimatedCostUsd: UsdAmount;
+}
+
 /** Shape of `web.ApiExceptionHandler`'s `Map.of("error", ...)` bodies. */
 export interface ApiErrorBody {
   error: string;

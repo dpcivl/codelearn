@@ -82,4 +82,23 @@ public interface CodeChunkRepository extends JpaRepository<CodeChunk, Long> {
     @Query("SELECT COUNT(c) > 0 FROM CodeChunk c WHERE c.sourceFile.repository.id = :repositoryId "
             + "AND c.embedding IS NOT NULL")
     boolean existsEmbeddedByRepositoryId(@Param("repositoryId") Long repositoryId);
+
+    /**
+     * Content *lengths* only, not the content itself (design doc
+     * generation-cost-estimate.md §②) -- the pre-generation cost ceiling only needs how
+     * many characters the top-K largest chunks would contribute to the prompt, never the
+     * text, so this deliberately avoids pulling large text blobs into the application just
+     * to call {@code .length()} on them. Same {@code LIMIT :param} JPQL pattern as
+     * {@link #findNearestByRepository}, and the same {@code embedding IS NOT NULL} filter
+     * (only embedded chunks are ever RAG-eligible, so only they can appear in a real
+     * generation prompt).
+     */
+    @Query("""
+            SELECT LENGTH(c.content) FROM CodeChunk c
+            WHERE c.sourceFile.repository.id = :repositoryId AND c.embedding IS NOT NULL
+            ORDER BY LENGTH(c.content) DESC
+            LIMIT :limit
+            """)
+    List<Integer> findLargestEmbeddedContentLengths(@Param("repositoryId") Long repositoryId,
+                                                      @Param("limit") int limit);
 }

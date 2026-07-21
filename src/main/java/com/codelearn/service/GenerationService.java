@@ -34,7 +34,12 @@ import org.springframework.stereotype.Service;
 @Service
 public class GenerationService {
 
-    private static final String SYSTEM_PROMPT = """
+    // Package-private (not private): GenerationEstimateService (generation-cost-estimate.md
+    // design §②) references this exact literal to compute the pre-generation cost ceiling's
+    // fixed system-prompt-length term, so the two never drift apart. Still not public --
+    // this is an internal implementation detail of the `service` package, not a web-facing
+    // contract.
+    static final String SYSTEM_PROMPT = """
             You write a learning material that helps a developer understand part of a \
             code repository. You are given: an overall repository summary, summaries of \
             the specific modules involved, and a handful of retrieved source code \

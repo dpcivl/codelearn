@@ -225,6 +225,66 @@ class CodeChunkRepositoryTest {
         assertThat(codeChunkRepository.existsEmbeddedByRepositoryId(repositoryB.getId())).isTrue();
     }
 
+    // --- generation-cost-estimate.md §②: findLargestEmbeddedContentLengths ---
+
+    @Test
+    void findLargestEmbeddedContentLengthsReturnsTopKLengthsInDescendingOrder() {
+        Repository repository = newRepository("largest-lengths");
+        SourceFile sourceFile = newSourceFile(repository, "Lengths.java");
+        saveChunkWithContent(sourceFile, "short", "a".repeat(5));
+        saveChunkWithContent(sourceFile, "longest", "b".repeat(50));
+        saveChunkWithContent(sourceFile, "mid", "c".repeat(20));
+
+        var lengths = codeChunkRepository.findLargestEmbeddedContentLengths(repository.getId(), 2);
+
+        assertThat(lengths).containsExactly(50, 20);
+    }
+
+    @Test
+    void findLargestEmbeddedContentLengthsExcludesChunksWithoutAnEmbedding() {
+        Repository repository = newRepository("largest-lengths-excludes-unembedded");
+        SourceFile sourceFile = newSourceFile(repository, "Excludes.java");
+        saveChunkWithContent(sourceFile, "embedded", "x".repeat(10));
+        codeChunkRepository.save(new CodeChunk(sourceFile, "y".repeat(100), "unembedded", 1, 1)); // no embedding set
+
+        var lengths = codeChunkRepository.findLargestEmbeddedContentLengths(repository.getId(), 10);
+
+        assertThat(lengths).containsExactly(10);
+    }
+
+    @Test
+    void findLargestEmbeddedContentLengthsIncludesTiedLengthsWithinTheLimit() {
+        // Audit gap: the design's "gather the largest K" claim needs to keep holding when
+        // two candidates tie in length -- neither DB ORDER BY ... LIMIT nor a naive
+        // in-app top-K implementation is guaranteed to break ties consistently, so this
+        // pins that both tied-longest chunks are returned (never silently dropping one in
+        // favor of a shorter chunk) when the limit exactly equals the tied count.
+        Repository repository = newRepository("largest-lengths-ties");
+        SourceFile sourceFile = newSourceFile(repository, "Ties.java");
+        saveChunkWithContent(sourceFile, "a", "x".repeat(20));
+        saveChunkWithContent(sourceFile, "b", "y".repeat(20));
+        saveChunkWithContent(sourceFile, "c", "z".repeat(5));
+
+        var lengths = codeChunkRepository.findLargestEmbeddedContentLengths(repository.getId(), 2);
+
+        assertThat(lengths).containsExactlyInAnyOrder(20, 20);
+    }
+
+    @Test
+    void findLargestEmbeddedContentLengthsReturnsEmptyListWhenNoChunksExist() {
+        Repository repository = newRepository("largest-lengths-empty");
+
+        var lengths = codeChunkRepository.findLargestEmbeddedContentLengths(repository.getId(), 10);
+
+        assertThat(lengths).isEmpty();
+    }
+
+    private CodeChunk saveChunkWithContent(SourceFile sourceFile, String symbolName, String content) {
+        CodeChunk chunk = new CodeChunk(sourceFile, content, symbolName, 1, 1);
+        chunk.setEmbedding(axisVector(0, 1f));
+        return codeChunkRepository.save(chunk);
+    }
+
     private Repository newRepository(String identifierSuffix) {
         return repositoryRepository.save(
                 new Repository("local:codechunk-repo-test-" + identifierSuffix + "-" + System.nanoTime(),

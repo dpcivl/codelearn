@@ -110,12 +110,13 @@
 
 ## Week 6 세션 중 신규 제안 (park, 2026-07-21)
 
-- **생성 요청 전 예상 비용(estimated cost) 표시** — 사용자가 `POST .../materials`로 학습자료 생성을 누르기 전에,
-  대략적인 예상 비용(Sonnet 입력·출력 토큰 추정치 기반)을 프론트에 미리 보여주는 UX. 계측 인프라(`LlmCostCalculator`,
-  `llm_call_log.estimated_cost`, `GET /repositories/{id}/cost`)는 이미 있으나, "생성 전" 추정은 아직 실제 프롬프트를
-  구성하기 전이라 입력 토큰 수를 정확히 알 수 없다는 난점이 있다(RAG로 끌어올 청크 수·크기가 요청 시점까지 미정) —
-  근사치(예: 과거 유사 요청 평균, 또는 상한 캡 기준 최악 추정)로 시작하는 접근 검토 필요. 신규 LLM 호출은 아니지만
-  (순수 추정 로직), UX·계산 방식 설계가 필요해 이번 세션엔 착수하지 않고 park만 함(사용자 제안, 2026-07-21).
+- ~~**생성 요청 전 예상 비용(estimated cost) 표시**~~ — **완료(2026-07-22, `docs/design/generation-cost-estimate.md`).**
+  `GenerationEstimateService`(신규, LLM/임베딩 클라이언트 미주입 — 구조적으로 새 호출 불가)가 실제 프롬프트 조립을
+  그대로 따라가되 미지수(section/materialType 길이, RAG로 뽑힐 module/chunk 집합)를 전부 "실제 가능한 값의 상한"으로
+  치환해 진짜 최악 상한(never-exceeded ceiling)을 계산 — 과거 평균이 아님. `GET
+  /repositories/{id}/generation-estimate` 신규 엔드포인트, `CostReportResponse`와는 완전히 분리된 별도 DTO(실측 vs
+  forward-projection 구분 유지). 프론트는 생성 폼 캡션 + `ConfirmDialog` 경고문 두 곳에 상한을 표시하고, 이미 로드된
+  실측 평균(`avgGenerationCostPerMaterialUsd`)을 나란히 보여준다.
 
 ## Week 6에서 나온 후속(비차단) — `docs/design/week6-indexing-status.md`
 
