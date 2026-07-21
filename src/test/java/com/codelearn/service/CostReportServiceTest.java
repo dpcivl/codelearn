@@ -242,6 +242,28 @@ class CostReportServiceTest {
     }
 
     @Test
+    void featureExtractionPurposeIsClassifiedIntoTheIndexingBucketNotGeneration() {
+        // Regression case for design doc week6-feature-sections.md §②E: FEATURE_EXTRACTION
+        // fires from the indexing pipeline (or its lazy backfill counterpart), so it must
+        // land in the same bucket as FILE_SUMMARY/MODULE_SUMMARY/REPO_SUMMARY/EMBEDDING, not
+        // alongside QUERY_EMBEDDING/GENERATION.
+        when(llmCallLogRepository.aggregateByPurpose(null)).thenReturn(List.of(
+                new PurposeCostAggregate("REPO_SUMMARY", 1L, 1L, 100L, 20L, new BigDecimal("0.500000")),
+                new PurposeCostAggregate("FEATURE_EXTRACTION", 1L, 1L, 90L, 30L, new BigDecimal("0.300000"))));
+        when(llmCallLogRepository.aggregateByModel(null)).thenReturn(List.of());
+        when(learningMaterialRepository.count()).thenReturn(0L);
+        when(repositoryRepository.count()).thenReturn(1L);
+
+        CostReportResponse response = costReportService.buildGlobalReport();
+
+        assertThat(response.indexing().purposes()).containsExactlyInAnyOrder("REPO_SUMMARY", "FEATURE_EXTRACTION");
+        assertThat(response.indexing().calls()).isEqualTo(2L);
+        assertThat(response.indexing().costUsd()).isEqualByComparingTo("0.800000");
+        assertThat(response.generation().calls()).isZero();
+        assertThat(response.generation().costUsd()).isNull();
+    }
+
+    @Test
     void byModelIsPassedThroughAsModelCostItems() {
         when(llmCallLogRepository.aggregateByPurpose(null)).thenReturn(List.of());
         when(llmCallLogRepository.aggregateByModel(null)).thenReturn(List.of(

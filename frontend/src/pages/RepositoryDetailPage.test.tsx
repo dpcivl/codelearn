@@ -45,6 +45,10 @@ function repo(status: RepositoryResponse['status'], overrides: Partial<Repositor
 describe('RepositoryDetailPage', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    // Default: no section candidates. Tests that care about the chip UI override this
+    // explicitly; every other test is unaffected (graceful degradation to free-text-only,
+    // design doc week6-generation-ux.md §②A).
+    vi.spyOn(repositoriesApi, 'getRepositorySections').mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -194,6 +198,219 @@ describe('RepositoryDetailPage', () => {
 
       await waitFor(() => expect(generateSpy).toHaveBeenCalledTimes(1));
       expect(generateSpy).toHaveBeenCalledWith(7, { section: '1장 개요', materialType: undefined });
+    });
+  });
+
+  describe('section candidate chips (design doc week6-feature-sections.md §②G)', () => {
+    it('renders section candidates as clickable chips (label) and fills the section input with the label on click', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositorySections').mockResolvedValue([
+        { label: 'User Authentication', description: 'Login and session handling' },
+        { label: 'Webhook Processing', description: 'Incoming webhook handlers' },
+      ]);
+
+      renderDetail();
+
+      const chip = await screen.findByRole('button', { name: 'User Authentication' });
+      fireEvent.click(chip);
+
+      const sectionInput = screen.getByLabelText('section') as HTMLInputElement;
+      expect(sectionInput.value).toBe('User Authentication');
+
+      // Free-text input must still be editable after a chip click (design §②G "칩은 입력을
+      // '채워줄' 뿐, <input> 자체는 계속 편집 가능").
+      fireEvent.change(sectionInput, { target: { value: '내가 직접 쓴 주제' } });
+      expect(sectionInput.value).toBe('내가 직접 쓴 주제');
+    });
+
+    it('exposes the description as the chip title attribute (browser tooltip)', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositorySections').mockResolvedValue([
+        { label: 'User Authentication', description: 'Login and session handling' },
+      ]);
+
+      renderDetail();
+
+      const chip = await screen.findByRole('button', { name: 'User Authentication' });
+      expect(chip).toHaveAttribute('title', 'Login and session handling');
+    });
+
+    it('renders a chip without a title attribute when the description is null, without erroring', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositorySections').mockResolvedValue([
+        { label: 'No Description Feature', description: null },
+      ]);
+
+      renderDetail();
+
+      const chip = await screen.findByRole('button', { name: 'No Description Feature' });
+      expect(chip).not.toHaveAttribute('title');
+    });
+
+    it('does not render a chip area when there are no section candidates (empty array)', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositorySections').mockResolvedValue([]);
+
+      renderDetail();
+
+      await screen.findByLabelText('section');
+      expect(screen.queryAllByRole('button', { name: /Authentication|Webhook/ })).toHaveLength(0);
+    });
+
+    it('renders a section candidate label containing markup as plain chip text, not executable markup (XSS check)', async () => {
+      // Gap-closing test (qa-tester, Week 6 audit, carried forward from week6-generation-ux.md):
+      // the identifier XSS test above only covers repoState.data.identifier -- the sections
+      // chip list is a second, independently-rendered untrusted string source (feature
+      // labels ultimately come from an LLM response) and was never exercised for the same
+      // class of injection.
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositorySections').mockResolvedValue([
+        { label: '<img src=x onerror=alert(1)>', description: null },
+      ]);
+
+      renderDetail();
+
+      const chip = await screen.findByRole('button', { name: '<img src=x onerror=alert(1)>' });
+      expect(chip).toBeInTheDocument();
+      expect(document.querySelectorAll('img')).toHaveLength(0);
+
+      fireEvent.click(chip);
+      const sectionInput = screen.getByLabelText('section') as HTMLInputElement;
+      expect(sectionInput.value).toBe('<img src=x onerror=alert(1)>');
+    });
+
+    it('shows a loading message for the section candidates while the sections request is pending', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositorySections').mockReturnValue(new Promise(() => {}));
+
+      renderDetail();
+
+      expect(await screen.findByText(/학습 주제 후보 불러오는 중/)).toBeInTheDocument();
+    });
+
+    it('keeps the generation form fully usable when the sections request fails', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositorySections').mockRejectedValue(new Error('sections failed'));
+
+      renderDetail();
+
+      const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
+      expect(button).not.toBeDisabled();
+      fireEvent.change(screen.getByLabelText('section'), { target: { value: '자유 입력 주제' } });
+      fireEvent.click(button);
+      expect(await screen.findByText('학습자료 생성 확인')).toBeInTheDocument();
+    });
+  });
+
+  describe('materialType custom input accessibility (docs/reviews/week6-generation-ux.md §2-1)', () => {
+    it('associates a <label> with the custom materialType text input', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      fireEvent.change(await screen.findByLabelText('materialType (선택)'), { target: { value: 'custom' } });
+
+      expect(screen.getByLabelText('학습자료 스타일 직접 입력')).toBeInTheDocument();
+    });
+  });
+
+  describe('materialType dropdown (design doc week6-generation-ux.md §②B)', () => {
+    it('renders the curated options plus "직접 입력", and reveals a free-text input only when "직접 입력" is selected', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      const select = (await screen.findByLabelText('materialType (선택)')) as HTMLSelectElement;
+
+      expect(within(select).getByText('설명형 (개념과 동작 원리를 차근차근 설명)')).toBeInTheDocument();
+      expect(within(select).getByText('요약형 (핵심만 간결하게 정리)')).toBeInTheDocument();
+      expect(within(select).getByText('실습 워크스루 (코드를 따라가며 단계별로 설명)')).toBeInTheDocument();
+      expect(within(select).getByText('Q&A 형식 (예상 질문과 답변 형태로 구성)')).toBeInTheDocument();
+      expect(within(select).getByText('직접 입력')).toBeInTheDocument();
+      expect(screen.queryByPlaceholderText('원하는 학습자료 스타일을 직접 입력하세요')).not.toBeInTheDocument();
+
+      fireEvent.change(select, { target: { value: 'custom' } });
+
+      expect(screen.getByPlaceholderText('원하는 학습자료 스타일을 직접 입력하세요')).toBeInTheDocument();
+    });
+
+    it('submits the selected curated label as materialType', async () => {
+      const generateSpy = vi.spyOn(materialsApi, 'generateMaterial').mockResolvedValue({
+        id: 101,
+        section: '1장 개요',
+        materialType: '요약형 (핵심만 간결하게 정리)',
+        content: '...',
+        model: 'claude-sonnet',
+        createdAt: '2026-01-01T00:00:00Z',
+      });
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
+      fireEvent.change(screen.getByLabelText('section'), { target: { value: '1장 개요' } });
+      fireEvent.change(screen.getByLabelText('materialType (선택)'), {
+        target: { value: '요약형 (핵심만 간결하게 정리)' },
+      });
+
+      fireEvent.click(button);
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: '생성 (실비용 발생)' }));
+
+      await waitFor(() => expect(generateSpy).toHaveBeenCalledTimes(1));
+      expect(generateSpy).toHaveBeenCalledWith(7, {
+        section: '1장 개요',
+        materialType: '요약형 (핵심만 간결하게 정리)',
+      });
+    });
+
+    it('submits the free-text value when "직접 입력" is selected and filled in', async () => {
+      const generateSpy = vi.spyOn(materialsApi, 'generateMaterial').mockResolvedValue({
+        id: 102,
+        section: '1장 개요',
+        materialType: '초등학생도 이해할 수 있게 아주 쉽게',
+        content: '...',
+        model: 'claude-sonnet',
+        createdAt: '2026-01-01T00:00:00Z',
+      });
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
+      fireEvent.change(screen.getByLabelText('section'), { target: { value: '1장 개요' } });
+      fireEvent.change(screen.getByLabelText('materialType (선택)'), { target: { value: 'custom' } });
+      fireEvent.change(screen.getByPlaceholderText('원하는 학습자료 스타일을 직접 입력하세요'), {
+        target: { value: '초등학생도 이해할 수 있게 아주 쉽게' },
+      });
+
+      fireEvent.click(button);
+      const dialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: '생성 (실비용 발생)' }));
+
+      await waitFor(() => expect(generateSpy).toHaveBeenCalledTimes(1));
+      expect(generateSpy).toHaveBeenCalledWith(7, {
+        section: '1장 개요',
+        materialType: '초등학생도 이해할 수 있게 아주 쉽게',
+      });
     });
   });
 

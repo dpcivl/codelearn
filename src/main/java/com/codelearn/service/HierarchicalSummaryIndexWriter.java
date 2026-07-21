@@ -2,11 +2,15 @@ package com.codelearn.service;
 
 import com.codelearn.domain.LlmCallLog;
 import com.codelearn.domain.ModuleSummary;
+import com.codelearn.domain.RepoFeature;
 import com.codelearn.domain.Repository;
+import com.codelearn.llm.ExtractedFeature;
+import com.codelearn.llm.FeatureExtractionResult;
 import com.codelearn.llm.LlmCostCalculator;
 import com.codelearn.llm.SummaryResult;
 import com.codelearn.repository.LlmCallLogRepository;
 import com.codelearn.repository.ModuleSummaryRepository;
+import com.codelearn.repository.RepoFeatureRepository;
 import com.codelearn.repository.RepositoryRepository;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -27,15 +31,18 @@ public class HierarchicalSummaryIndexWriter {
 
     private final ModuleSummaryRepository moduleSummaryRepository;
     private final RepositoryRepository repositoryRepository;
+    private final RepoFeatureRepository repoFeatureRepository;
     private final LlmCallLogRepository llmCallLogRepository;
     private final LlmCostCalculator llmCostCalculator;
 
     public HierarchicalSummaryIndexWriter(ModuleSummaryRepository moduleSummaryRepository,
                                            RepositoryRepository repositoryRepository,
+                                           RepoFeatureRepository repoFeatureRepository,
                                            LlmCallLogRepository llmCallLogRepository,
                                            LlmCostCalculator llmCostCalculator) {
         this.moduleSummaryRepository = moduleSummaryRepository;
         this.repositoryRepository = repositoryRepository;
+        this.repoFeatureRepository = repoFeatureRepository;
         this.llmCallLogRepository = llmCallLogRepository;
         this.llmCostCalculator = llmCostCalculator;
     }
@@ -105,6 +112,69 @@ public class HierarchicalSummaryIndexWriter {
         repository.setRepoSummaryTokenCount(null);
         repository.setRepoSummaryModel(null);
         repository.setRepoSummaryGeneratedAt(null);
+        repositoryRepository.save(repository);
+    }
+
+    /**
+     * Always logs the {@code FEATURE_EXTRACTION} call (design doc week6-feature-sections.md
+     * §②E) — deliberately separate from {@link #writeRepoFeatures}, since a Haiku call that
+     * returned an unparseable/empty JSON array still consumed real tokens and must appear in
+     * the cost report (CLAUDE.md §3), even though {@link #writeRepoFeatures} is not called
+     * for that outcome.
+     *
+     * <p><b>Week 6 critical-fix (V6 migration, review week6-feature-sections.md §3):</b> this
+     * is also where {@code repository.features_extracted_at} gets stamped. Both call sites
+     * ({@link IndexingService#extractAndWriteFeatures} and {@link RepoFeatureService#backfill})
+     * only reach this method once {@code featureExtractionClient.extractFeatures(...)} has
+     * already returned successfully (it is the very next line after that call, still inside
+     * the caller's {@code try}) — so the marker is set exactly when a real response was
+     * received, whether or not it parsed into any features. If the call instead throws (network
+     * failure, non-2xx, timeout — the request never produced a usable response), this method is
+     * never reached and the marker stays null, so the next attempt is allowed to retry. This is
+     * the intentional line between "attempted, don't retry" and "never actually completed,
+     * retry is fine" (design addendum).
+     */
+    @Transactional
+    public void logFeatureExtractionCall(Repository repository, FeatureExtractionResult result) {
+        repository.setFeaturesExtractedAt(OffsetDateTime.now());
+        repositoryRepository.save(repository);
+        BigDecimal estimatedCost = llmCostCalculator.estimate(
+                result.model(), result.inputTokens(), result.outputTokens());
+        llmCallLogRepository.save(new LlmCallLog(
+                repository, result.model(), result.inputTokens(), result.outputTokens(),
+                estimatedCost, "FEATURE_EXTRACTION"));
+    }
+
+    /**
+     * Replaces every {@code repo_feature} row for this repository with {@code features}
+     * (delete-all + insert-all, design §③ 5 — no stable natural key to upsert on). Only ever
+     * called when {@code features} is non-empty (design §②E step 2); the caller is
+     * responsible for that check, same division of labor as
+     * {@link #logFeatureExtractionCall} always running regardless.
+     */
+    @Transactional
+    public void writeRepoFeatures(Repository repository, List<ExtractedFeature> features) {
+        repoFeatureRepository.deleteByRepositoryId(repository.getId());
+        int order = 0;
+        for (ExtractedFeature feature : features) {
+            repoFeatureRepository.save(
+                    new RepoFeature(repository, feature.label(), feature.description(), order++));
+        }
+    }
+
+    /**
+     * Clears every {@code repo_feature} row for this repository — mirrors {@link
+     * #clearRepositorySummary}'s "all files deleted" branch (design §②C): once the repo
+     * summary itself is gone, any previously-extracted features would describe modules that
+     * no longer exist. Also resets {@code features_extracted_at} to null (Week 6 critical-fix):
+     * the repo summary this marker was tracking no longer exists either, so if this repository
+     * later regains a summary (a subsequent reindex), extraction must be allowed to run again
+     * rather than staying permanently skipped because of a marker from a summary that is gone.
+     */
+    @Transactional
+    public void clearRepoFeatures(Repository repository) {
+        repoFeatureRepository.deleteByRepositoryId(repository.getId());
+        repository.setFeaturesExtractedAt(null);
         repositoryRepository.save(repository);
     }
 }

@@ -45,6 +45,14 @@ public class Repository {
     @Column(name = "repo_summary_generated_at")
     private OffsetDateTime repoSummaryGeneratedAt;
 
+    // Week 6 critical-fix (V6 migration, review week6-feature-sections.md §3): marks that a
+    // feature-extraction attempt has completed for the *current* repo_summary_text -- set
+    // regardless of whether that attempt produced any repo_feature rows. Null means "not yet
+    // attempted since the summary last changed" and is the only state in which
+    // RepoFeatureService's lazy backfill is allowed to call the extraction client.
+    @Column(name = "features_extracted_at")
+    private OffsetDateTime featuresExtractedAt;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
@@ -119,6 +127,14 @@ public class Repository {
 
     public void setRepoSummaryGeneratedAt(OffsetDateTime repoSummaryGeneratedAt) {
         this.repoSummaryGeneratedAt = repoSummaryGeneratedAt;
+    }
+
+    public OffsetDateTime getFeaturesExtractedAt() {
+        return featuresExtractedAt;
+    }
+
+    public void setFeaturesExtractedAt(OffsetDateTime featuresExtractedAt) {
+        this.featuresExtractedAt = featuresExtractedAt;
     }
 
     public OffsetDateTime getCreatedAt() {

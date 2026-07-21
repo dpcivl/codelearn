@@ -1,5 +1,5 @@
 import { apiClient } from './client';
-import type { RepositoryCreateRequest, RepositoryResponse } from './types';
+import type { FeatureSectionResponse, RepositoryCreateRequest, RepositoryResponse } from './types';
 
 /** `GET /repositories` -- landing-screen list (`web.RepositoryController#list`). */
 export function listRepositories(): Promise<RepositoryResponse[]> {
@@ -9,6 +9,19 @@ export function listRepositories(): Promise<RepositoryResponse[]> {
 /** `GET /repositories/{id}` -- also used for status polling (design doc §②-4). */
 export function getRepository(id: number): Promise<RepositoryResponse> {
   return apiClient.get<RepositoryResponse>(`/repositories/${id}`);
+}
+
+/**
+ * `GET /repositories/{id}/sections` -- candidate section (feature label + description)
+ * list for the generation form (design doc week6-feature-sections.md §②F, evolving
+ * week6-generation-ux.md §②A's original module-path version). An empty array is a normal
+ * response (repo not READY yet / no repo summary yet), not an error. Note: unlike most
+ * other GETs in this API, the *first* call for a given repository may trigger a one-time
+ * server-side LLM backfill (design doc's "구현 승인 addendum") -- still idempotent and safe
+ * to call repeatedly from the frontend's perspective (no extra cost after the first call).
+ */
+export function getRepositorySections(id: number): Promise<FeatureSectionResponse[]> {
+  return apiClient.get<FeatureSectionResponse[]>(`/repositories/${id}/sections`);
 }
 
 /**

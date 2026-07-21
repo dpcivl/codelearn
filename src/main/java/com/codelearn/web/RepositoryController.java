@@ -1,5 +1,6 @@
 package com.codelearn.web;
 
+import com.codelearn.domain.RepoFeature;
 import com.codelearn.domain.Repository;
 import com.codelearn.indexing.GitCloneSource;
 import com.codelearn.indexing.LocalPathSource;
@@ -7,7 +8,9 @@ import com.codelearn.indexing.RepositorySource;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.service.IndexingTriggerService;
 import com.codelearn.service.LocalSourceProperties;
+import com.codelearn.service.RepoFeatureService;
 import com.codelearn.service.RepositoryNotFoundException;
+import com.codelearn.web.dto.FeatureSectionResponse;
 import com.codelearn.web.dto.RepositoryCreateRequest;
 import com.codelearn.web.dto.RepositoryResponse;
 import com.codelearn.web.dto.RepositorySourceType;
@@ -35,13 +38,16 @@ public class RepositoryController {
     private final IndexingTriggerService indexingTriggerService;
     private final RepositoryRepository repositoryRepository;
     private final LocalSourceProperties localSourceProperties;
+    private final RepoFeatureService repoFeatureService;
 
     public RepositoryController(IndexingTriggerService indexingTriggerService,
                                  RepositoryRepository repositoryRepository,
-                                 LocalSourceProperties localSourceProperties) {
+                                 LocalSourceProperties localSourceProperties,
+                                 RepoFeatureService repoFeatureService) {
         this.indexingTriggerService = indexingTriggerService;
         this.repositoryRepository = repositoryRepository;
         this.localSourceProperties = localSourceProperties;
+        this.repoFeatureService = repoFeatureService;
     }
 
     @PostMapping
@@ -77,6 +83,26 @@ public class RepositoryController {
         Repository repository = repositoryRepository.findById(id)
                 .orElseThrow(() -> new RepositoryNotFoundException(id));
         return ResponseEntity.ok(toResponse(repository));
+    }
+
+    /**
+     * Candidate section (feature label + description) list for the generation form (design
+     * doc week6-feature-sections.md §②F, evolving week6-generation-ux.md §②A's original
+     * module-path version). <b>Not purely read-only</b>: for a repository that is READY but
+     * has no {@code repo_feature} rows yet (a pre-existing repo indexed before this slice, or
+     * simply the first call after a fresh index), this triggers {@link
+     * RepoFeatureService#getSections} to do a one-time, guarded Haiku feature-extraction
+     * backfill and persist the result — see that class's Javadoc for the exact guard. Not
+     * READY / no repo summary yet / repository not found are all handled there too (empty
+     * list or 404, never a 500).
+     */
+    @GetMapping("/{id}/sections")
+    public ResponseEntity<List<FeatureSectionResponse>> sections(@PathVariable Long id) {
+        List<RepoFeature> features = repoFeatureService.getSections(id);
+        List<FeatureSectionResponse> response = features.stream()
+                .map(f -> new FeatureSectionResponse(f.getLabel(), f.getDescription()))
+                .toList();
+        return ResponseEntity.ok(response);
     }
 
     /**

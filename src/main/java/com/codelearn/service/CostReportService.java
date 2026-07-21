@@ -31,9 +31,15 @@ import org.springframework.stereotype.Service;
 @Service
 public class CostReportService {
 
-    /** purpose literals recorded by the indexing flow (design doc §① table) — repo-scoped, once per (re)index. */
+    /**
+     * purpose literals recorded by the indexing flow (design doc §① table) — repo-scoped,
+     * once per (re)index. {@code FEATURE_EXTRACTION} (design doc week6-feature-sections.md
+     * §②E) joins this bucket, not {@link #GENERATION_PURPOSES}: it fires from the indexing
+     * pipeline (or its lazy backfill counterpart, {@code RepoFeatureService}), never from the
+     * material-generation flow.
+     */
     private static final Set<String> INDEXING_PURPOSES =
-            Set.of("FILE_SUMMARY", "MODULE_SUMMARY", "REPO_SUMMARY", "EMBEDDING");
+            Set.of("FILE_SUMMARY", "MODULE_SUMMARY", "REPO_SUMMARY", "EMBEDDING", "FEATURE_EXTRACTION");
 
     /** purpose literals recorded by the generation flow — repeat once per learning material. */
     private static final Set<String> GENERATION_PURPOSES = Set.of("QUERY_EMBEDDING", "GENERATION");

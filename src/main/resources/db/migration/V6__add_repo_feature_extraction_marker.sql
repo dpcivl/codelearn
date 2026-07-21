@@ -1,0 +1,17 @@
+-- Week 6 critical-fix (review docs/reviews/week6-feature-sections.md §3, finding #1):
+-- RepoFeatureService's lazy backfill guard used to key off "does repo_feature have any
+-- rows yet" alone. A failed extraction call (network/API error) or a successful call that
+-- legitimately returned zero features left repo_feature empty, so the *next* GET
+-- /repositories/{id}/sections request would see the same "empty" state and re-trigger a
+-- real, paid Haiku call -- unbounded per-refresh cost for any repo whose extraction fails or
+-- has nothing to extract.
+--
+-- features_extracted_at instead tracks "an extraction attempt actually completed" (call went
+-- out and a response was received -- success or empty, doesn't matter), independent of
+-- whether any repo_feature rows resulted. The guard becomes "already attempted since the
+-- repo summary last changed" rather than "has rows". See
+-- HierarchicalSummaryIndexWriter#logFeatureExtractionCall (where the marker is set) and
+-- RepoFeatureService's Javadoc (where the guard is documented) for the retry-policy
+-- rationale: a hard failure where extractFeatures() itself throws (request never got a
+-- response) does NOT set this marker, so the next request is still allowed to retry.
+ALTER TABLE repository ADD COLUMN features_extracted_at TIMESTAMPTZ;

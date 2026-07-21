@@ -173,6 +173,66 @@ class SonnetGenerationClientTest {
     }
 
     @Test
+    void extractsOnlyTextBlocksWhenAnEarlierBlockHasNullText() {
+        // Regression test for the production 500: a real claude-sonnet-5 response mixed a
+        // block with type="text" but text=null (e.g. a streaming/redacted artifact) ahead
+        // of the actual answer. The old code blindly took content[0].text().strip() and
+        // NPE'd; the fix must skip blocks that aren't usable text and keep block order.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-sonnet-5-test",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"},
+                            {"type": "text", "text": "Generated learning material text."}
+                          ],
+                          "usage": {"input_tokens": 4200, "output_tokens": 900}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        SonnetGenerationClient client = new SonnetGenerationClient(builder, properties);
+
+        GenerationResult result = client.generate("system", "cacheable", "user");
+
+        server.verify();
+        assertThat(result.content()).isEqualTo("Generated learning material text.");
+        assertThat(result.inputTokens()).isEqualTo(4200);
+        assertThat(result.outputTokens()).isEqualTo(900);
+    }
+
+    @Test
+    void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
+        // All blocks present but none usable as text (null text / non-"text" type) -- must
+        // surface as a clear IllegalStateException (same failure pattern as the empty-array
+        // case below), never an NPE.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-sonnet-5-test",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"}
+                          ],
+                          "usage": {"input_tokens": 4200, "output_tokens": 900}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        SonnetGenerationClient client = new SonnetGenerationClient(builder, properties);
+
+        assertThatThrownBy(() -> client.generate("system", "cacheable", "user"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("no usable text content");
+        server.verify();
+    }
+
+    @Test
     void throwsIllegalStateWhenContentArrayIsEmpty() {
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();

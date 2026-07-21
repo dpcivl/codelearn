@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -86,7 +87,29 @@ public class SonnetGenerationClient implements GenerationClient {
         if (response == null || response.content() == null || response.content().isEmpty()) {
             throw new IllegalStateException("Anthropic API returned no content for a generation request");
         }
-        String content = response.content().get(0).text().strip();
+        // Defensive parsing (found in production: a real claude-sonnet-5 response mixed a
+        // non-"text" and/or null-text block into `content`, and the old code blindly
+        // assumed block [0] was text and NPE'd on `.strip()`). Anthropic's `content` array
+        // is not guaranteed to contain only plain-text blocks (e.g. it may include a
+        // "thinking" block ahead of the final text block) -- so every block is filtered by
+        // type=="text" AND text!=null before concatenating, preserving array order.
+        String content = response.content().stream()
+                .filter(block -> "text".equals(block.type()) && block.text() != null)
+                .map(ContentBlock::text)
+                .collect(Collectors.joining())
+                .strip();
+        if (content.isBlank()) {
+            // KNOWN GAP (see docs/backlog.md): the Anthropic call above already succeeded
+            // and consumed billed input+output tokens (present in response.usage()), but
+            // throwing here means GenerationResult is never built, so GenerationService /
+            // MaterialWriter never run and no llm_call_log row is written for this paid
+            // call. Fixing that requires MaterialWriter/GenerationService to record cost
+            // on this failure path too, which is out of this fix's scope (SonnetGenerationClient
+            // only) -- tracked in the backlog instead of fixed here.
+            throw new IllegalStateException(
+                    "Anthropic API returned no usable text content for a generation request (content had "
+                            + response.content().size() + " block(s), none of type \"text\" with non-null text)");
+        }
         Integer inputTokens = response.usage() != null ? response.usage().inputTokens() : null;
         Integer outputTokens = response.usage() != null ? response.usage().outputTokens() : null;
         return new GenerationResult(content, response.model(), inputTokens, outputTokens);
