@@ -186,6 +186,218 @@ describe('MaterialDetailPage', () => {
     expect(document.body.textContent).not.toContain('**블로그');
   });
 
+  it('applies syntax highlighting classes to a language-tagged fenced code block (rehype-highlight)', async () => {
+    // Design doc code-syntax-highlighting.md: rehype-highlight decorates the parsed AST's
+    // <code> token nodes with `hljs`/`hljs-*` classNames -- pin that they actually land in
+    // the rendered DOM for a fenced block with an explicit language tag.
+    const content = ['```js', 'function add(a, b) { return a + b; }', '```'].join('\n');
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '코드 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    renderMaterial();
+
+    await screen.findByText('코드 섹션');
+    const code = document.querySelector('pre code');
+    expect(code).not.toBeNull();
+    expect(code?.classList.contains('hljs')).toBe(true);
+    expect(document.querySelector('pre code .hljs-keyword')).not.toBeNull();
+  });
+
+  it('renders a code fence with no language tag without throwing, and auto-detects highlighting (detect: true)', async () => {
+    const content = ['```', 'function add(a, b) { return a + b; }', '```'].join('\n');
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '언어 미지정 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    renderMaterial();
+
+    await screen.findByText('언어 미지정 섹션');
+    const code = document.querySelector('pre code');
+    expect(code).not.toBeNull();
+    expect(code?.classList.contains('hljs')).toBe(true);
+  });
+
+  it('renders a code fence with an unsupported/unknown language tag without throwing (ignoreMissing: true)', async () => {
+    const content = ['```not-a-real-language', 'some content here', '```'].join('\n');
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '미지원 언어 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    expect(() => renderMaterial()).not.toThrow();
+    await screen.findByText('미지원 언어 섹션');
+    const code = document.querySelector('pre code');
+    expect(code).not.toBeNull();
+    expect(code?.textContent).toContain('some content here');
+  });
+
+  it('never executes or renders raw HTML embedded inside a fenced code block, even with syntax highlighting active (XSS regression)', async () => {
+    // rehype-highlight operates on already-parsed AST text tokens, not on a raw HTML string
+    // -- adding it must not reopen the XSS hole that omitting rehype-raw closes. This is the
+    // syntax-highlighting-specific companion to the "never executes or renders raw HTML"
+    // test above: it asserts the same outcome, but with the payload placed *inside* a code
+    // fence (the exact sink rehype-highlight touches) instead of as a bare markdown line.
+    const content = ['```js', '<script>window.__material_xss_in_code = true</script>', '```'].join('\n');
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '코드 내 XSS 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    renderMaterial();
+
+    await screen.findByText('코드 내 XSS 섹션');
+    expect(document.querySelectorAll('script')).toHaveLength(0);
+    expect((window as unknown as { __material_xss_in_code?: boolean }).__material_xss_in_code).toBeUndefined();
+    const code = document.querySelector('pre code');
+    expect(code).not.toBeNull();
+    expect(code?.textContent).toContain('<script>window.__material_xss_in_code = true</script>');
+  });
+
+  it('never executes or renders raw HTML embedded in inline code (single backticks), even with syntax highlighting active (XSS regression)', async () => {
+    // qa-tester gap (Week 6 rehype-highlight audit): the prior XSS tests only cover raw
+    // markdown text and *fenced* code blocks -- inline code (single backticks) is a distinct
+    // sink that neither of those pin. rehype-highlight only decorates fenced <pre><code>
+    // blocks, not inline `<code>` spans, so this must still come out escaped via react-
+    // markdown's default (no rehype-raw) with no separate opt-out path.
+    const content = '인라인 코드: `<img src=x onerror=alert(1)>` 텍스트';
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '인라인 XSS 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    renderMaterial();
+
+    await screen.findByText('인라인 XSS 섹션');
+    expect(document.querySelectorAll('img')).toHaveLength(0);
+    const inlineCode = document.querySelector('code');
+    expect(inlineCode).not.toBeNull();
+    expect(inlineCode?.textContent).toContain('<img src=x onerror=alert(1)>');
+  });
+
+  it('renders an empty fenced code block without throwing', async () => {
+    // qa-tester gap: an LLM-generated material can legitimately contain a fenced block with
+    // no body (e.g. a placeholder or a trailing empty fence). rehype-highlight running over
+    // zero tokens must not throw or produce a null/missing <code> element.
+    const content = ['```js', '', '```'].join('\n');
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '빈 코드블록 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    expect(() => renderMaterial()).not.toThrow();
+    await screen.findByText('빈 코드블록 섹션');
+    const code = document.querySelector('pre code');
+    expect(code).not.toBeNull();
+    expect(code?.textContent).toBe('');
+  });
+
+  it('renders a whitespace-only fenced code block without throwing, preserving the whitespace as text', async () => {
+    const content = ['```js', '   ', '```'].join('\n');
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '공백 코드블록 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    expect(() => renderMaterial()).not.toThrow();
+    await screen.findByText('공백 코드블록 섹션');
+    const code = document.querySelector('pre code');
+    expect(code).not.toBeNull();
+    expect(code?.textContent).toContain('   ');
+  });
+
+  it('highlights multiple fenced code blocks of different languages independently within one material', async () => {
+    // qa-tester gap: a real generated material routinely mixes several code blocks (e.g. a
+    // JS snippet and a Python snippet in the same section). Pin that rehype-highlight applies
+    // per-block language classes/tokens independently instead of e.g. only decorating the
+    // first block, or bleeding one block's detected language into the next.
+    const content = [
+      '```js',
+      'const total = 1;',
+      '```',
+      '',
+      '설명 텍스트',
+      '',
+      '```python',
+      'def total(): pass',
+      '```',
+    ].join('\n');
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '복수 코드블록 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    renderMaterial();
+
+    await screen.findByText('복수 코드블록 섹션');
+    const codeBlocks = document.querySelectorAll('pre code');
+    expect(codeBlocks).toHaveLength(2);
+    expect(codeBlocks[0].classList.contains('language-js')).toBe(true);
+    expect(codeBlocks[0].querySelector('.hljs-keyword')?.textContent).toBe('const');
+    expect(codeBlocks[1].classList.contains('language-python')).toBe(true);
+    expect(codeBlocks[1].querySelector('.hljs-keyword')?.textContent).toBe('def');
+  });
+
+  it('preserves the original code text even when language auto-detection guesses the wrong language', async () => {
+    // qa-tester gap: detect:true is known to misclassify short/ambiguous snippets (e.g. a
+    // bare JS function without a language tag can be mis-detected as CSS by highlight.js's
+    // heuristics). The earlier "no language tag" test only pins that highlighting classes get
+    // applied; this pins the more important invariant -- whatever language is guessed, the
+    // rendered text content must round-trip losslessly, since a wrong guess must never corrupt
+    // or truncate the source text shown to the user.
+    const source = 'function add(a, b) { return a + b; }';
+    const content = ['```', source, '```'].join('\n');
+    vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
+      id: 42,
+      section: '오검출 섹션',
+      materialType: null,
+      content,
+      model: 'claude-sonnet-5',
+      createdAt: '2026-01-01T00:00:00Z',
+    });
+
+    renderMaterial();
+
+    await screen.findByText('오검출 섹션');
+    const code = document.querySelector('pre code');
+    expect(code).not.toBeNull();
+    expect(code?.textContent?.trim()).toBe(source);
+  });
+
   it('renders a markdown table (remark-gfm) as a real <table>, escaping any embedded raw HTML cell content', async () => {
     const content = ['| a | b |', '| --- | --- |', '| 1 | <img src=x onerror=alert(1)> |'].join('\n');
     vi.spyOn(materialsApi, 'getMaterial').mockResolvedValue({
