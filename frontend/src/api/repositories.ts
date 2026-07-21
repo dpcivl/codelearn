@@ -1,5 +1,10 @@
 import { apiClient } from './client';
-import type { FeatureSectionResponse, RepositoryCreateRequest, RepositoryResponse } from './types';
+import type {
+  FeatureSectionResponse,
+  IndexingProgressResponse,
+  RepositoryCreateRequest,
+  RepositoryResponse,
+} from './types';
 
 /** `GET /repositories` -- landing-screen list (`web.RepositoryController#list`). */
 export function listRepositories(): Promise<RepositoryResponse[]> {
@@ -9,6 +14,15 @@ export function listRepositories(): Promise<RepositoryResponse[]> {
 /** `GET /repositories/{id}` -- also used for status polling (design doc §②-4). */
 export function getRepository(id: number): Promise<RepositoryResponse> {
   return apiClient.get<RepositoryResponse>(`/repositories/${id}`);
+}
+
+/**
+ * `GET /repositories/{id}/progress` -- INDEXING-progress heartbeat (design doc
+ * week6-indexing-status.md §②B). Callers should only poll this while `status` is
+ * PENDING/INDEXING (same gate the page already applies to `getRepository` polling).
+ */
+export function getRepositoryProgress(id: number): Promise<IndexingProgressResponse> {
+  return apiClient.get<IndexingProgressResponse>(`/repositories/${id}/progress`);
 }
 
 /**

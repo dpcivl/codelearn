@@ -3,11 +3,12 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatusBadge } from '../components/StatusBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/RequestState';
-import { getRepository, getRepositorySections } from '../api/repositories';
+import { getRepository, getRepositoryProgress, getRepositorySections } from '../api/repositories';
 import { listMaterials, generateMaterial } from '../api/materials';
 import { getRepositoryCost, formatUsd } from '../api/cost';
 import { useFetch } from '../hooks/useFetch';
 import { usePolling } from '../hooks/usePolling';
+import type { IndexingProgressResponse } from '../api/types';
 import styles from './RepositoryDetailPage.module.css';
 
 // PENDING/INDEXING states are transient -- 4s balances "feels responsive" against
@@ -27,6 +28,25 @@ const MATERIAL_TYPE_OPTIONS = [
   'Q&A 형식 (예상 질문과 답변 형태로 구성)',
 ];
 const CUSTOM_MATERIAL_TYPE = 'custom';
+
+/** "N/Z" for the embedding step, or a "not started yet" label when nothing is chunked yet
+ * (design doc week6-indexing-status.md §②C -- avoids misreading "0/0" as "0% complete"). */
+function formatEmbeddingProgress(progress: IndexingProgressResponse): string {
+  if (progress.chunksTotal === 0) {
+    return '임베딩 대기 중';
+  }
+  return `임베딩 ${progress.chunksEmbedded}/${progress.chunksTotal}`;
+}
+
+/** Recomputed on every render (poll tick), not by a separate 1s timer -- see design doc
+ * §②C "1초 타이머는 오버엔지니어링" / §③-7. */
+function formatHeartbeat(lastActivityAt: string | null): string {
+  if (!lastActivityAt) {
+    return '아직 첫 LLM 호출 전';
+  }
+  const elapsedSeconds = Math.max(0, Math.round((Date.now() - new Date(lastActivityAt).getTime()) / 1000));
+  return `마지막 활동: ${elapsedSeconds}초 전`;
+}
 
 export function RepositoryDetailPage() {
   const { repositoryId } = useParams<{ repositoryId: string }>();
@@ -61,6 +81,17 @@ export function RepositoryDetailPage() {
 
   const isPolling = repoState.data?.status === 'PENDING' || repoState.data?.status === 'INDEXING';
   usePolling(repoState.refetch, POLL_INTERVAL_MS, isPolling);
+
+  // Progress/heartbeat polling (design doc week6-indexing-status.md §②C) -- same gate
+  // (isPolling) and interval as the status poll above, a second useFetch+usePolling pair
+  // rather than a new hook (design's explicit "no new hooks" choice). Resolves to `null`
+  // while not polling so this never fires a wasted request once the repo reaches
+  // READY/FAILED.
+  const progressState = useFetch(
+    () => (invalidId || !isPolling ? Promise.resolve(null) : getRepositoryProgress(id)),
+    [id, isPolling],
+  );
+  usePolling(progressState.refetch, POLL_INTERVAL_MS, isPolling);
 
   const [section, setSection] = useState('');
   const [materialTypeOption, setMaterialTypeOption] = useState('');
@@ -118,11 +149,24 @@ export function RepositoryDetailPage() {
             <h2>{repoState.data.identifier}</h2>
             <StatusBadge status={repoState.data.status} />
           </div>
-          <p className={styles.metaSub}>
-            {isPolling
-              ? '인덱싱 진행 중 -- 자동으로 상태를 갱신합니다.'
-              : `마지막 인덱싱: ${repoState.data.lastIndexedAt ? new Date(repoState.data.lastIndexedAt).toLocaleString() : '-'}`}
-          </p>
+          {repoState.data.status === 'FAILED' && (
+            <ErrorState message={repoState.data.errorMessage ?? '알 수 없는 오류로 인덱싱이 실패했습니다.'} />
+          )}
+          {isPolling && (
+            <p className={styles.metaSub}>
+              <span className={styles.spinner} aria-hidden="true" />
+              {progressState.data
+                ? `파일 요약 ${progressState.data.filesSummarized}개 완료 · ${formatEmbeddingProgress(progressState.data)}`
+                : '인덱싱 진행 중 -- 자동으로 상태를 갱신합니다.'}
+              {' · '}
+              {formatHeartbeat(progressState.data?.lastActivityAt ?? null)}
+            </p>
+          )}
+          {!isPolling && repoState.data.status !== 'FAILED' && (
+            <p className={styles.metaSub}>
+              마지막 인덱싱: {repoState.data.lastIndexedAt ? new Date(repoState.data.lastIndexedAt).toLocaleString() : '-'}
+            </p>
+          )}
         </>
       )}
 

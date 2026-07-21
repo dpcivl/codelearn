@@ -47,6 +47,10 @@ public class IndexingReservationWriter {
                     "Repository '" + identifier + "' is already being indexed");
         }
         repository.setStatus(RepositoryStatus.INDEXING);
+        // Week 6 (design doc week6-indexing-status.md §②A): clear any previous FAILED
+        // run's reason on every new reindex attempt, so a stale message never survives
+        // into a run that goes on to succeed (or fails for a different reason).
+        repository.setErrorMessage(null);
         return repositoryRepository.save(repository);
     }
 }

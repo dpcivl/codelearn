@@ -5,12 +5,33 @@
 
 export type RepositoryStatus = 'PENDING' | 'INDEXING' | 'READY' | 'FAILED';
 
-/** `web.dto.RepositoryResponse`. */
+/**
+ * `web.dto.RepositoryResponse`. `errorMessage` (Week 6, design doc
+ * week6-indexing-status.md §②A) is a fixed, pre-sanitized Korean sentence -- non-null
+ * only while `status === 'FAILED'` (backend write-time invariant, not re-checked here).
+ */
 export interface RepositoryResponse {
   id: number;
   identifier: string;
   status: RepositoryStatus;
   lastIndexedAt: string | null;
+  errorMessage: string | null;
+}
+
+/**
+ * `web.dto.IndexingProgressResponse` -- `GET /repositories/{id}/progress` (design doc
+ * week6-indexing-status.md §②B). Deliberately no percent/denominator field -- see the
+ * backend DTO's own Javadoc for why.
+ */
+export interface IndexingProgressResponse {
+  repositoryId: number;
+  status: RepositoryStatus;
+  phase: 'COLLECTING' | 'SUMMARIZING' | 'EMBEDDING' | 'FINALIZING' | null;
+  filesCollected: number;
+  filesSummarized: number;
+  chunksTotal: number;
+  chunksEmbedded: number;
+  lastActivityAt: string | null;
 }
 
 /** `web.dto.RepositoryCreateRequest`. */

@@ -293,12 +293,7 @@ class IndexingServiceTest {
 
     @Test
     void pipelineLevelFailureMarksRepositoryFailed() {
-        RepositorySource failingSource = new RepositorySource() {
-            @Override
-            public Path resolveLocalDirectory() throws IOException {
-                throw new IOException("boom");
-            }
-        };
+        RepositorySource failingSource = failingSourceWithMessage("boom");
         String identifier = "local:does-not-matter-" + System.nanoTime();
 
         assertThatThrownBy(() -> indexingService.indexRepository(identifier, failingSource))
@@ -306,6 +301,83 @@ class IndexingServiceTest {
 
         Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
         assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.FAILED);
+        // Week 6 (design doc week6-indexing-status.md §②A): "boom" matches none of
+        // IndexingFailureMessages' known patterns -> generic fallback sentence, and
+        // critically NOT the raw "boom" text itself.
+        assertThat(repository.getErrorMessage())
+                .isEqualTo("인덱싱 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.");
+    }
+
+    // --- Week 6: repository.errorMessage set on FAILED, cleared on the next reindex
+    // attempt (design doc week6-indexing-status.md §②A/§⑥.1) ---
+
+    @Test
+    void pipelineFailureWithANotFoundStyleMessageSetsTheNotFoundOrPrivateErrorMessage() {
+        RepositorySource failingSource = failingSourceWithMessage(
+                "git clone failed (exit 128): remote: Repository not found.");
+        String identifier = "local:not-found-" + System.nanoTime();
+
+        assertThatThrownBy(() -> indexingService.indexRepository(identifier, failingSource))
+                .isInstanceOf(IndexingException.class);
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getErrorMessage()).isEqualTo(
+                "Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)");
+    }
+
+    @Test
+    void pipelineFailureWithATimeoutStyleMessageSetsTheTimeoutErrorMessage() {
+        RepositorySource failingSource = failingSourceWithMessage(
+                "git clone timed out after 60s for https://example.com/x.git");
+        String identifier = "local:timeout-" + System.nanoTime();
+
+        assertThatThrownBy(() -> indexingService.indexRepository(identifier, failingSource))
+                .isInstanceOf(IndexingException.class);
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getErrorMessage())
+                .isEqualTo("Git 클론 시간 초과 — 저장소가 너무 크거나 네트워크가 느립니다");
+    }
+
+    @Test
+    void pipelineFailureWithANetworkStyleMessageSetsTheNetworkErrorMessage() {
+        RepositorySource failingSource = failingSourceWithMessage("Could not resolve host: github.com");
+        String identifier = "local:network-" + System.nanoTime();
+
+        assertThatThrownBy(() -> indexingService.indexRepository(identifier, failingSource))
+                .isInstanceOf(IndexingException.class);
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getErrorMessage()).isEqualTo("네트워크 오류로 레포에 연결할 수 없습니다");
+    }
+
+    @Test
+    void aSuccessfulReindexAfterAFailureClearsThePreviousErrorMessage(@TempDir Path repoDir) throws Exception {
+        stubSummaries();
+        String identifier = "local:recovers-" + System.nanoTime();
+        RepositorySource failingSource = failingSourceWithMessage("Repository not found.");
+
+        assertThatThrownBy(() -> indexingService.indexRepository(identifier, failingSource))
+                .isInstanceOf(IndexingException.class);
+        Repository afterFailure = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(afterFailure.getStatus()).isEqualTo(RepositoryStatus.FAILED);
+        assertThat(afterFailure.getErrorMessage()).isNotNull();
+
+        copySampleRepo(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository afterRecovery = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(afterRecovery.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(afterRecovery.getErrorMessage()).isNull();
+    }
+
+    private static RepositorySource failingSourceWithMessage(String message) {
+        return new RepositorySource() {
+            @Override
+            public Path resolveLocalDirectory() throws IOException {
+                throw new IOException(message);
+            }
+        };
     }
 
     @Test

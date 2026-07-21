@@ -49,4 +49,18 @@ public interface CodeChunkRepository extends JpaRepository<CodeChunk, Long> {
     List<CodeChunk> findNearestByRepository(@Param("repositoryId") Long repositoryId,
                                              @Param("queryEmbedding") float[] queryEmbedding,
                                              @Param("topK") int topK);
+
+    /**
+     * Week 6 progress endpoint (design doc week6-indexing-status.md §②B) —
+     * {@code chunksTotal}: every chunk of every file in the repository, regardless of
+     * embedding state. Joins through {@code sourceFile.repository.id}, covered by
+     * {@code idx_code_chunk_source_file} + {@code idx_source_file_repository}.
+     */
+    @Query("SELECT COUNT(c) FROM CodeChunk c WHERE c.sourceFile.repository.id = :repositoryId")
+    long countByRepositoryId(@Param("repositoryId") Long repositoryId);
+
+    /** Same scope as {@link #countByRepositoryId}, restricted to chunks with an embedding. */
+    @Query("SELECT COUNT(c) FROM CodeChunk c WHERE c.sourceFile.repository.id = :repositoryId "
+            + "AND c.embedding IS NOT NULL")
+    long countEmbeddedByRepositoryId(@Param("repositoryId") Long repositoryId);
 }

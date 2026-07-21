@@ -70,6 +70,22 @@ class IndexingReservationWriterTest {
     }
 
     @Test
+    void reservingAFailedRepositoryClearsItsPreviousErrorMessage() {
+        // Week 6 (design doc week6-indexing-status.md §②A): a fresh reindex attempt must
+        // not leave a stale FAILED reason visible while it is running.
+        String identifier = "reservation-clears-error-" + System.nanoTime();
+        Repository failed = new Repository(identifier, RepositoryStatus.FAILED);
+        failed.setErrorMessage("Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)");
+        repositoryRepository.save(failed);
+
+        Repository reserved = reservationWriter.reserve(identifier);
+
+        assertThat(reserved.getErrorMessage()).isNull();
+        Repository persisted = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(persisted.getErrorMessage()).isNull();
+    }
+
+    @Test
     void reservingAnAlreadyIndexingRepositoryThrowsDuplicateIndexingException() {
         String identifier = "reservation-dup-" + System.nanoTime();
         reservationWriter.reserve(identifier); // first reservation succeeds, now INDEXING

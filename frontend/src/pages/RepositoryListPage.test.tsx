@@ -46,8 +46,8 @@ describe('RepositoryListPage request states', () => {
 
   it('renders every repository row when the request succeeds', async () => {
     vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
-      { id: 1, identifier: 'octocat/hello-world', status: 'READY', lastIndexedAt: '2026-01-01T00:00:00Z' },
-      { id: 2, identifier: 'my-repo', status: 'INDEXING', lastIndexedAt: null },
+      { id: 1, identifier: 'octocat/hello-world', status: 'READY', lastIndexedAt: '2026-01-01T00:00:00Z', errorMessage: null },
+      { id: 2, identifier: 'my-repo', status: 'INDEXING', lastIndexedAt: null, errorMessage: null },
     ]);
 
     renderPage();
@@ -88,7 +88,7 @@ describe('RepositoryListPage request states', () => {
   // for the one field a user fully controls, `identifier`).
   it('renders a script-like repository identifier as plain text, not executable markup', async () => {
     vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
-      { id: 1, identifier: '<img src=x onerror=alert(1)>', status: 'READY', lastIndexedAt: null },
+      { id: 1, identifier: '<img src=x onerror=alert(1)>', status: 'READY', lastIndexedAt: null, errorMessage: null },
     ]);
 
     renderPage();
@@ -168,7 +168,7 @@ describe('RepositoryListPage registration confirm gate', () => {
   it('calls createRepository only after the confirm dialog is confirmed', async () => {
     const createSpy = vi
       .spyOn(repositoriesApi, 'createRepository')
-      .mockResolvedValue({ id: 42, identifier: 'octocat/hello-world', status: 'INDEXING', lastIndexedAt: null });
+      .mockResolvedValue({ id: 42, identifier: 'octocat/hello-world', status: 'INDEXING', lastIndexedAt: null, errorMessage: null });
     await openFilledForm();
     fireEvent.click(screen.getByRole('button', { name: /등록 \(인덱싱 시작\)/ }));
     const dialog = await screen.findByRole('alertdialog');
