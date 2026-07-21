@@ -48,6 +48,13 @@ import org.springframework.web.client.RestClient;
  * {@code RestClient.Builder} via {@code RestClient.builder()} (e.g.
  * {@code HaikuSummaryClientTest}) never go through this configuration class or the Spring
  * context at all — they construct the client directly, bypassing DI entirely.
+ *
+ * <p>Week 6 attaches the single shared {@link LlmRetryInterceptor} bean to all three
+ * builders (design doc week6-retry-backoff.md §1.1) — same interceptor instance, same
+ * {@link LlmRetryProperties} policy, for all three vendors, since nothing today needs a
+ * per-vendor retry policy (design §1.1/R7: extend to per-vendor {@code LlmRetryProperties}
+ * instances only if that becomes necessary). Applied after the timeout customization
+ * above; interceptor ordering does not matter here since there is only one.
  */
 @Configuration(proxyBeanMethods = false)
 public class LlmRestClientConfig {
@@ -58,23 +65,29 @@ public class LlmRestClientConfig {
 
     @Bean(ANTHROPIC_REST_CLIENT_BUILDER)
     public RestClient.Builder anthropicRestClientBuilder(RestClientBuilderConfigurer configurer,
-                                                           AnthropicProperties properties) {
+                                                           AnthropicProperties properties,
+                                                           LlmRetryInterceptor retryInterceptor) {
         return withTimeouts(configurer.configure(RestClient.builder()),
-                properties.getConnectTimeoutSeconds(), properties.getReadTimeoutSeconds());
+                properties.getConnectTimeoutSeconds(), properties.getReadTimeoutSeconds())
+                .requestInterceptor(retryInterceptor);
     }
 
     @Bean(VOYAGE_REST_CLIENT_BUILDER)
     public RestClient.Builder voyageRestClientBuilder(RestClientBuilderConfigurer configurer,
-                                                        VoyageProperties properties) {
+                                                        VoyageProperties properties,
+                                                        LlmRetryInterceptor retryInterceptor) {
         return withTimeouts(configurer.configure(RestClient.builder()),
-                properties.getConnectTimeoutSeconds(), properties.getReadTimeoutSeconds());
+                properties.getConnectTimeoutSeconds(), properties.getReadTimeoutSeconds())
+                .requestInterceptor(retryInterceptor);
     }
 
     @Bean(SONNET_REST_CLIENT_BUILDER)
     public RestClient.Builder sonnetRestClientBuilder(RestClientBuilderConfigurer configurer,
-                                                        AnthropicProperties properties) {
+                                                        AnthropicProperties properties,
+                                                        LlmRetryInterceptor retryInterceptor) {
         return withTimeouts(configurer.configure(RestClient.builder()),
-                properties.getSonnetConnectTimeoutSeconds(), properties.getSonnetReadTimeoutSeconds());
+                properties.getSonnetConnectTimeoutSeconds(), properties.getSonnetReadTimeoutSeconds())
+                .requestInterceptor(retryInterceptor);
     }
 
     private static RestClient.Builder withTimeouts(RestClient.Builder builder,

@@ -2,9 +2,11 @@ package com.codelearn.llm;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.web.client.RestClientBuilderConfigurer;
 import org.springframework.http.client.ClientHttpRequestFactory;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.client.RestClient;
 
@@ -28,7 +30,8 @@ class LlmRestClientConfigTest {
         properties.setConnectTimeoutSeconds(2);
         properties.setReadTimeoutSeconds(9);
 
-        RestClient.Builder result = config.anthropicRestClientBuilder(new RestClientBuilderConfigurer(), properties);
+        RestClient.Builder result = config.anthropicRestClientBuilder(
+                new RestClientBuilderConfigurer(), properties, retryInterceptor());
 
         ClientHttpRequestFactory factory = requestFactoryOf(result);
         assertThat(connectTimeoutMillis(factory)).isEqualTo(2000);
@@ -41,7 +44,8 @@ class LlmRestClientConfigTest {
         properties.setConnectTimeoutSeconds(4);
         properties.setReadTimeoutSeconds(17);
 
-        RestClient.Builder result = config.voyageRestClientBuilder(new RestClientBuilderConfigurer(), properties);
+        RestClient.Builder result = config.voyageRestClientBuilder(
+                new RestClientBuilderConfigurer(), properties, retryInterceptor());
 
         ClientHttpRequestFactory factory = requestFactoryOf(result);
         assertThat(connectTimeoutMillis(factory)).isEqualTo(4000);
@@ -60,7 +64,8 @@ class LlmRestClientConfigTest {
         properties.setSonnetConnectTimeoutSeconds(6);
         properties.setSonnetReadTimeoutSeconds(90);
 
-        RestClient.Builder result = config.sonnetRestClientBuilder(new RestClientBuilderConfigurer(), properties);
+        RestClient.Builder result = config.sonnetRestClientBuilder(
+                new RestClientBuilderConfigurer(), properties, retryInterceptor());
 
         ClientHttpRequestFactory factory = requestFactoryOf(result);
         assertThat(connectTimeoutMillis(factory)).isEqualTo(6000);
@@ -85,10 +90,10 @@ class LlmRestClientConfigTest {
         // Voyage configured first, deliberately -- proves there is no application-order
         // dependency (the whole point of moving away from RestClientCustomizer, whose
         // "last one wins" behavior was the original bug).
-        RestClient.Builder voyageResult =
-                config.voyageRestClientBuilder(new RestClientBuilderConfigurer(), voyageProperties);
-        RestClient.Builder anthropicResult =
-                config.anthropicRestClientBuilder(new RestClientBuilderConfigurer(), anthropicProperties);
+        RestClient.Builder voyageResult = config.voyageRestClientBuilder(
+                new RestClientBuilderConfigurer(), voyageProperties, retryInterceptor());
+        RestClient.Builder anthropicResult = config.anthropicRestClientBuilder(
+                new RestClientBuilderConfigurer(), anthropicProperties, retryInterceptor());
 
         ClientHttpRequestFactory anthropicFactory = requestFactoryOf(anthropicResult);
         ClientHttpRequestFactory voyageFactory = requestFactoryOf(voyageResult);
@@ -99,8 +104,39 @@ class LlmRestClientConfigTest {
         assertThat(readTimeoutMillis(voyageFactory)).isEqualTo(55000);
     }
 
+    /**
+     * Week 6 (design doc week6-retry-backoff.md §5.2): each of the three builder @Bean
+     * methods must attach the shared {@link LlmRetryInterceptor} exactly once — guards
+     * against both "forgot to attach" and "attached twice" (which would double every
+     * retry's delay/attempt count) regressions.
+     */
+    @Test
+    void allThreeBuildersAttachExactlyOneRetryInterceptorInstance() {
+        LlmRetryInterceptor interceptor = retryInterceptor();
+
+        RestClient.Builder anthropicResult = config.anthropicRestClientBuilder(
+                new RestClientBuilderConfigurer(), new AnthropicProperties(), interceptor);
+        RestClient.Builder voyageResult = config.voyageRestClientBuilder(
+                new RestClientBuilderConfigurer(), new VoyageProperties(), interceptor);
+        RestClient.Builder sonnetResult = config.sonnetRestClientBuilder(
+                new RestClientBuilderConfigurer(), new AnthropicProperties(), interceptor);
+
+        assertThat(interceptorsOf(anthropicResult)).containsExactly(interceptor);
+        assertThat(interceptorsOf(voyageResult)).containsExactly(interceptor);
+        assertThat(interceptorsOf(sonnetResult)).containsExactly(interceptor);
+    }
+
+    private static LlmRetryInterceptor retryInterceptor() {
+        return new LlmRetryInterceptor(new LlmRetryProperties());
+    }
+
     private static ClientHttpRequestFactory requestFactoryOf(RestClient.Builder builder) {
         return (ClientHttpRequestFactory) ReflectionTestUtils.getField(builder, "requestFactory");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<ClientHttpRequestInterceptor> interceptorsOf(RestClient.Builder builder) {
+        return (List<ClientHttpRequestInterceptor>) ReflectionTestUtils.getField(builder, "interceptors");
     }
 
     private static Integer connectTimeoutMillis(ClientHttpRequestFactory factory) {
