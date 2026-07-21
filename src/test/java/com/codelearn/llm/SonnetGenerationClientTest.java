@@ -35,7 +35,7 @@ class SonnetGenerationClientTest {
                 .andExpect(header("x-api-key", "test-key"))
                 .andExpect(header("anthropic-version", "2023-06-01"))
                 .andExpect(jsonPath("$.model").value("claude-sonnet-5-test"))
-                .andExpect(jsonPath("$.max_tokens").value(2000))
+                .andExpect(jsonPath("$.max_tokens").value(8000))
                 .andExpect(jsonPath("$.system").value("system prompt"))
                 // Two content blocks (design §2.e, Week 4c): [0] the cacheable repo-summary
                 // block, carrying cache_control; [1] the rest of the prompt, uncached.
@@ -80,7 +80,7 @@ class SonnetGenerationClientTest {
         server.expect(requestTo("https://api.anthropic.com/v1/messages"))
                 .andExpect(method(HttpMethod.POST))
                 .andExpect(jsonPath("$.model").value("claude-sonnet-5-test"))
-                .andExpect(jsonPath("$.max_tokens").value(2000))
+                .andExpect(jsonPath("$.max_tokens").value(8000))
                 .andExpect(jsonPath("$.system").value("system prompt"))
                 .andExpect(jsonPath("$.messages").exists())
                 .andExpect(jsonPath("$.messages[0].content[0].cache_control.type").value("ephemeral"))
@@ -254,7 +254,7 @@ class SonnetGenerationClientTest {
         properties.setApiKey("test-key");
         properties.setBaseUrl("https://api.anthropic.com");
         properties.setSonnetModel("claude-sonnet-5-test");
-        properties.setSonnetMaxTokens(2000);
+        properties.setSonnetMaxTokens(8000);
         properties.setSonnetTemperature(0.3);
         return properties;
     }

@@ -67,7 +67,12 @@ anthropic:
   # week4-generation-async.md §2.a/§0) — a generation call carries a larger prompt and
   # larger max-tokens than a single file summary.
   sonnet-model: ${ANTHROPIC_SONNET_MODEL:claude-sonnet-5}
-  sonnet-max-tokens: 2000
+  # Raised 2000 -> 8000 (design doc week6-material-display.md §②A, user-approved) after real
+  # usage hit the old 2000 cap exactly (output_tokens=2000, mid-answer truncation). Worst-case
+  # cost impact: 8000 output tokens * $15/MTok (see llm.pricing.models.claude-sonnet-5 below)
+  # = ~$0.12 max per generated material; actual spend follows the model's real (usually much
+  # smaller) token count, not this ceiling, and is logged per-call in llm_call_log (Week 4c).
+  sonnet-max-tokens: 8000
   sonnet-temperature: 0.3
   sonnet-connect-timeout-seconds: 5
   sonnet-read-timeout-seconds: 90
