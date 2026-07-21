@@ -7,6 +7,7 @@ import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
 import com.codelearn.llm.GenerationClient;
 import com.codelearn.llm.GenerationResult;
+import com.codelearn.llm.LlmUpstreamException;
 import com.codelearn.llm.QueryEmbeddingResult;
 import com.codelearn.llm.VoyageEmbeddingClient;
 import com.codelearn.repository.CodeChunkRepository;
@@ -76,34 +77,53 @@ public class GenerationService {
             throw new RepositoryNotReadyException(repositoryId, repository.getStatus());
         }
 
-        // Slow external call — deliberately outside any @Transactional scope (R9).
-        QueryEmbeddingResult queryEmbedding = voyageEmbeddingClient.embedQuery(section);
+        // Declared outside the try block on purpose (design doc
+        // generation-failure-handling.md §②C-2): whichever of these got assigned before a
+        // failure is exactly the cost information the catch block below can still salvage.
+        QueryEmbeddingResult queryEmbedding = null;
+        GenerationResult generationResult = null;
+        try {
+            // Slow external call — deliberately outside any @Transactional scope (R9).
+            queryEmbedding = voyageEmbeddingClient.embedQuery(section);
 
-        List<CodeChunk> chunks = codeChunkRepository.findNearestByRepository(
-                repositoryId, queryEmbedding.embedding(), properties.getTopK());
-        if (chunks.isEmpty()) {
-            throw new IllegalStateException(
-                    "Repository id " + repositoryId + " has no embedded code chunks yet -- cannot generate material");
+            List<CodeChunk> chunks = codeChunkRepository.findNearestByRepository(
+                    repositoryId, queryEmbedding.embedding(), properties.getTopK());
+            if (chunks.isEmpty()) {
+                throw new NoIndexedContentException(repositoryId);
+            }
+
+            List<ModuleSummary> relevantModuleSummaries = relevantModuleSummaries(repositoryId, chunks);
+            // The repo summary is split into its own "cacheable" block (design §2.e, Week
+            // 4c) -- it is the only part of the prompt that repeats unchanged across multiple
+            // generation requests for this repository, so it is what SonnetGenerationClient
+            // marks with cache_control. Everything else (section/materialType/module
+            // summaries/chunks) varies per request and stays in userMessage, uncached.
+            String cacheableContext = buildCacheableContext(repository);
+            String userMessage = buildUserMessage(repository, section, materialType, relevantModuleSummaries, chunks);
+
+            // Slow external call — deliberately outside any @Transactional scope (R9).
+            generationResult = generationClient.generate(SYSTEM_PROMPT, cacheableContext, userMessage);
+            if (generationResult.content() == null || generationResult.content().isBlank()) {
+                // Defensive check independent of SonnetGenerationClient's own guard (any
+                // GenerationClient implementation, including a test mock, could violate
+                // this) -- classified the same as an unusable Sonnet response (design §A
+                // #4), so it carries the usage generationResult already has instead of a
+                // bare IllegalStateException that ApiExceptionHandler would not map to 502.
+                throw new LlmUpstreamException(
+                        "Sonnet returned blank content for repository id " + repositoryId,
+                        "GENERATION_FAILED", generationResult.model(),
+                        generationResult.inputTokens(), generationResult.outputTokens());
+            }
+
+            long[] sourceChunkIds = chunks.stream().mapToLong(CodeChunk::getId).toArray();
+            return materialWriter.write(
+                    repository, section, materialType, generationResult, sourceChunkIds, queryEmbedding);
+        } catch (RuntimeException failure) {
+            // Pure logging side effect -- never changes what gets rethrown, so it cannot
+            // affect which HTTP status ApiExceptionHandler ultimately picks (design §④).
+            materialWriter.writeFailedCallLogs(repository, queryEmbedding, generationResult, failure);
+            throw failure;
         }
-
-        List<ModuleSummary> relevantModuleSummaries = relevantModuleSummaries(repositoryId, chunks);
-        // The repo summary is split into its own "cacheable" block (design §2.e, Week
-        // 4c) -- it is the only part of the prompt that repeats unchanged across multiple
-        // generation requests for this repository, so it is what SonnetGenerationClient
-        // marks with cache_control. Everything else (section/materialType/module
-        // summaries/chunks) varies per request and stays in userMessage, uncached.
-        String cacheableContext = buildCacheableContext(repository);
-        String userMessage = buildUserMessage(repository, section, materialType, relevantModuleSummaries, chunks);
-
-        // Slow external call — deliberately outside any @Transactional scope (R9).
-        GenerationResult generationResult = generationClient.generate(SYSTEM_PROMPT, cacheableContext, userMessage);
-        if (generationResult.content() == null || generationResult.content().isBlank()) {
-            throw new IllegalStateException(
-                    "Sonnet returned blank content for repository id " + repositoryId);
-        }
-
-        long[] sourceChunkIds = chunks.stream().mapToLong(CodeChunk::getId).toArray();
-        return materialWriter.write(repository, section, materialType, generationResult, sourceChunkIds, queryEmbedding);
     }
 
     /**

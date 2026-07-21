@@ -84,8 +84,19 @@ public class SonnetGenerationClient implements GenerationClient {
                 .retrieve()
                 .body(AnthropicMessageResponse.class);
 
+        // Usage is extracted BEFORE either content-validity check below (design doc
+        // generation-failure-handling.md §②C-1): the Anthropic call has already succeeded
+        // and consumed billed tokens by this point regardless of what `content` turns out
+        // to hold, so both failure throws below can carry whatever usage is actually known
+        // (null-safe if response itself is null) instead of discarding it.
+        String responseModel = response != null ? response.model() : null;
+        Integer inputTokens = response != null && response.usage() != null ? response.usage().inputTokens() : null;
+        Integer outputTokens = response != null && response.usage() != null ? response.usage().outputTokens() : null;
+
         if (response == null || response.content() == null || response.content().isEmpty()) {
-            throw new IllegalStateException("Anthropic API returned no content for a generation request");
+            throw new LlmUpstreamException(
+                    "Anthropic API returned no content for a generation request",
+                    "GENERATION_FAILED", responseModel, inputTokens, outputTokens);
         }
         // Defensive parsing (found in production: a real claude-sonnet-5 response mixed a
         // non-"text" and/or null-text block into `content`, and the old code blindly
@@ -99,20 +110,12 @@ public class SonnetGenerationClient implements GenerationClient {
                 .collect(Collectors.joining())
                 .strip();
         if (content.isBlank()) {
-            // KNOWN GAP (see docs/backlog.md): the Anthropic call above already succeeded
-            // and consumed billed input+output tokens (present in response.usage()), but
-            // throwing here means GenerationResult is never built, so GenerationService /
-            // MaterialWriter never run and no llm_call_log row is written for this paid
-            // call. Fixing that requires MaterialWriter/GenerationService to record cost
-            // on this failure path too, which is out of this fix's scope (SonnetGenerationClient
-            // only) -- tracked in the backlog instead of fixed here.
-            throw new IllegalStateException(
+            throw new LlmUpstreamException(
                     "Anthropic API returned no usable text content for a generation request (content had "
-                            + response.content().size() + " block(s), none of type \"text\" with non-null text)");
+                            + response.content().size() + " block(s), none of type \"text\" with non-null text)",
+                    "GENERATION_FAILED", responseModel, inputTokens, outputTokens);
         }
-        Integer inputTokens = response.usage() != null ? response.usage().inputTokens() : null;
-        Integer outputTokens = response.usage() != null ? response.usage().outputTokens() : null;
-        return new GenerationResult(content, response.model(), inputTokens, outputTokens);
+        return new GenerationResult(content, responseModel, inputTokens, outputTokens);
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

@@ -20,6 +20,7 @@ import com.codelearn.domain.SourceFile;
 import com.codelearn.llm.GenerationClient;
 import com.codelearn.llm.GenerationResult;
 import com.codelearn.llm.LlmCostCalculator;
+import com.codelearn.llm.LlmUpstreamException;
 import com.codelearn.llm.QueryEmbeddingResult;
 import com.codelearn.llm.VoyageEmbeddingClient;
 import com.codelearn.repository.CodeChunkRepository;
@@ -36,6 +37,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.web.client.RestClientException;
 
 /**
  * End-to-end generation-flow test against a real Postgres (Testcontainers), with the two
@@ -253,15 +255,86 @@ class GenerationServiceTest {
     void generateOnARepositoryWithNoEmbeddedChunksFailsFastWithoutCallingSonnet() {
         // READY but nothing indexed yet (or embedding backfill never ran) -- there is no
         // RAG context to generate from, so this must not silently call Sonnet with an
-        // empty snippet section.
+        // empty snippet section (design doc generation-failure-handling.md §A #1 -- our
+        // own state, not an upstream failure, hence NoIndexedContentException/409 rather
+        // than LlmUpstreamException/502).
         Repository repository = readyRepositoryWithSummary("gen-no-chunks", "summary");
         when(voyageEmbeddingClient.embedQuery(anyString()))
                 .thenReturn(new QueryEmbeddingResult(axisVector(0, 1f), "voyage-code-3-test", 3));
 
         assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(NoIndexedContentException.class)
+                .hasMessageContaining(repository.getId().toString());
 
         verifyNoInteractions(generationClient);
+
+        // The Voyage query embedding call above already succeeded and was billed --
+        // GenerationService's catch-and-rethrow must still record that cost (design §②C-2)
+        // even though the request overall failed for an unrelated reason.
+        List<LlmCallLog> logs = logsFor(repository);
+        assertThat(logs).hasSize(1);
+        LlmCallLog embeddingLog = logs.get(0);
+        assertThat(embeddingLog.getPurpose()).isEqualTo("QUERY_EMBEDDING_FAILED");
+        assertThat(embeddingLog.getModel()).isEqualTo("voyage-code-3-test");
+        assertThat(embeddingLog.getInputTokens()).isEqualTo(3);
+    }
+
+    @Test
+    void generateWhenGenerationClientThrowsAnLlmUpstreamExceptionWithUsagePropagatesItAndRecordsBothLogRows() {
+        Repository repository = readyRepositoryWithSummary("gen-sonnet-upstream-failure", "summary");
+        SourceFile file = sourceFileRepository.save(new SourceFile(repository, "A.java", "h", "java"));
+        saveChunk(file, "content", axisVector(0, 1f));
+
+        when(voyageEmbeddingClient.embedQuery(anyString()))
+                .thenReturn(new QueryEmbeddingResult(axisVector(0, 1f), "voyage-code-3-test", 11));
+        LlmUpstreamException upstreamFailure = new LlmUpstreamException(
+                "Anthropic API returned no usable text content", "GENERATION_FAILED",
+                "claude-sonnet-5-test", 5000, 0);
+        when(generationClient.generate(anyString(), anyString(), anyString())).thenThrow(upstreamFailure);
+
+        assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
+                .isSameAs(upstreamFailure);
+
+        List<LlmCallLog> logs = logsFor(repository);
+        assertThat(logs).hasSize(2);
+        LlmCallLog embeddingLog = logs.stream().filter(l -> "QUERY_EMBEDDING_FAILED".equals(l.getPurpose()))
+                .findFirst().orElseThrow();
+        assertThat(embeddingLog.getModel()).isEqualTo("voyage-code-3-test");
+        assertThat(embeddingLog.getInputTokens()).isEqualTo(11);
+
+        LlmCallLog generationLog = logs.stream().filter(l -> "GENERATION_FAILED".equals(l.getPurpose()))
+                .findFirst().orElseThrow();
+        assertThat(generationLog.getModel()).isEqualTo("claude-sonnet-5-test");
+        assertThat(generationLog.getInputTokens()).isEqualTo(5000);
+        assertThat(generationLog.getOutputTokens()).isEqualTo(0);
+
+        assertThat(learningMaterialRepositoryHasNoRowsFor(repository)).isTrue();
+    }
+
+    @Test
+    void generateWhenQueryEmbeddingItselfThrowsAnLlmUpstreamExceptionRecordsOnlyThatRowAndNeverCallsGeneration() {
+        Repository repository = readyRepositoryWithSummary("gen-embedding-upstream-failure", "summary");
+        LlmUpstreamException upstreamFailure = new LlmUpstreamException(
+                "Voyage API returned no embedding for the query text", "QUERY_EMBEDDING_FAILED",
+                "voyage-code-3-test", 9, null);
+        when(voyageEmbeddingClient.embedQuery(anyString())).thenThrow(upstreamFailure);
+
+        assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
+                .isSameAs(upstreamFailure);
+
+        verifyNoInteractions(generationClient);
+
+        List<LlmCallLog> logs = logsFor(repository);
+        assertThat(logs).hasSize(1);
+        assertThat(logs.get(0).getPurpose()).isEqualTo("QUERY_EMBEDDING_FAILED");
+        assertThat(logs.get(0).getModel()).isEqualTo("voyage-code-3-test");
+        assertThat(logs.get(0).getInputTokens()).isEqualTo(9);
+    }
+
+    private List<LlmCallLog> logsFor(Repository repository) {
+        return llmCallLogRepository.findAll().stream()
+                .filter(log -> log.getRepository() != null && log.getRepository().getId().equals(repository.getId()))
+                .toList();
     }
 
     // --- Gap-closing tests added by qa-tester (Week 4 audit) ---
@@ -296,6 +369,9 @@ class GenerationServiceTest {
         // GenerationService's own defensive check (independent of SonnetGenerationClient's
         // own empty-content-array guard, since GenerationClient is an interface any
         // implementation -- including a test mock -- can violate) was never exercised.
+        // Classified the same as an unusable Sonnet response (design doc
+        // generation-failure-handling.md §A #4 -> LlmUpstreamException/502), carrying the
+        // usage the mock's GenerationResult already reported.
         Repository repository = readyRepositoryWithSummary("gen-blank-content", "summary");
         SourceFile file = sourceFileRepository.save(new SourceFile(repository, "A.java", "h", "java"));
         saveChunk(file, "content", axisVector(0, 1f));
@@ -306,10 +382,25 @@ class GenerationServiceTest {
                 .thenReturn(new GenerationResult("   ", "claude-sonnet-5-test", 100, 0));
 
         assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("blank content");
+                .isInstanceOf(LlmUpstreamException.class)
+                .hasMessageContaining("blank content")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("GENERATION_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-sonnet-5-test");
+                    assertThat(upstream.inputTokens()).isEqualTo(100);
+                    assertThat(upstream.outputTokens()).isEqualTo(0);
+                });
 
         assertThat(learningMaterialRepositoryHasNoRowsFor(repository)).isTrue();
+
+        // generationResult was built (Sonnet call succeeded, just returned blank content),
+        // so the failure-path accounting should have recorded both the embedding and the
+        // generation call as *_FAILED rows.
+        List<LlmCallLog> logs = logsFor(repository);
+        assertThat(logs).hasSize(2);
+        assertThat(logs).extracting(LlmCallLog::getPurpose)
+                .containsExactlyInAnyOrder("QUERY_EMBEDDING_FAILED", "GENERATION_FAILED");
     }
 
     @Test
@@ -329,6 +420,82 @@ class GenerationServiceTest {
         LearningMaterial material = generationService.generate(repository.getId(), "topic", null);
 
         assertThat(material.getSourceChunkIds()).containsExactly(onlyChunk.getId());
+    }
+
+    @Test
+    void generateWhenGenerationClientThrowsARawRestClientExceptionRecordsOnlyTheEmbeddingRowAndRethrowsUnchanged() {
+        // Gap-closing test (qa-tester audit, design §A #5): unlike the LlmUpstreamException
+        // tests above, a genuine RestClientException (5xx/429 exhausted or network failure)
+        // carries NO usage at all -- Sonnet's body was never parsed. This was never
+        // exercised end-to-end through GenerationService before: only the LlmUpstreamException
+        // branch of the catch block had integration coverage. Must record the ALREADY-BILLED
+        // Voyage embedding as *_FAILED, must NOT fabricate a GENERATION_FAILED row (no usage
+        // to report), and must rethrow the exact same exception instance unchanged.
+        Repository repository = readyRepositoryWithSummary("gen-sonnet-restclient-failure", "summary");
+        SourceFile file = sourceFileRepository.save(new SourceFile(repository, "A.java", "h", "java"));
+        saveChunk(file, "content", axisVector(0, 1f));
+
+        when(voyageEmbeddingClient.embedQuery(anyString()))
+                .thenReturn(new QueryEmbeddingResult(axisVector(0, 1f), "voyage-code-3-test", 13));
+        RestClientException restFailure = new RestClientException("500 Server Error from Anthropic");
+        when(generationClient.generate(anyString(), anyString(), anyString())).thenThrow(restFailure);
+
+        assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
+                .isSameAs(restFailure);
+
+        List<LlmCallLog> logs = logsFor(repository);
+        assertThat(logs).hasSize(1);
+        assertThat(logs.get(0).getPurpose()).isEqualTo("QUERY_EMBEDDING_FAILED");
+        assertThat(logs.get(0).getModel()).isEqualTo("voyage-code-3-test");
+        assertThat(logs.get(0).getInputTokens()).isEqualTo(13);
+
+        assertThat(learningMaterialRepositoryHasNoRowsFor(repository)).isTrue();
+    }
+
+    @Test
+    void generateWhenQueryEmbeddingItselfThrowsARawRestClientExceptionRecordsNothingAndNeverCallsGeneration() {
+        // Gap-closing test (qa-tester audit, design §A #6): genuinely nothing to record --
+        // Voyage's own call never got a body back, so there is no billed usage anywhere.
+        // Must not fabricate a row, must never call generationClient, and must rethrow the
+        // exact same exception instance unchanged.
+        Repository repository = readyRepositoryWithSummary("gen-embedding-restclient-failure", "summary");
+        RestClientException restFailure = new RestClientException("Connection refused");
+        when(voyageEmbeddingClient.embedQuery(anyString())).thenThrow(restFailure);
+
+        assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
+                .isSameAs(restFailure);
+
+        verifyNoInteractions(generationClient);
+        assertThat(logsFor(repository)).isEmpty();
+    }
+
+    @Test
+    void generateRethrowsAnUnrelatedRuntimeExceptionUnchangedWhileStillLoggingTheAlreadyBilledEmbedding() {
+        // Gap-closing test (qa-tester audit, design §④ risk table's own concern: "catch
+        // (RuntimeException failure) is too broad"). Simulates a genuinely unexpected bug
+        // (e.g. a future NPE in prompt assembly or a broken GenerationClient mock) that is
+        // neither LlmUpstreamException nor NoIndexedContentException nor RestClientException
+        // -- every existing test's failure type was one of those three. Verifies the catch
+        // block's safety property the design doc calls out by name: it is a pure logging
+        // side effect that never changes exception type or message, so
+        // ApiExceptionHandler's classification (which falls through to plain 500 for an
+        // unmapped type like this) is unaffected either way.
+        Repository repository = readyRepositoryWithSummary("gen-unexpected-bug", "summary");
+        SourceFile file = sourceFileRepository.save(new SourceFile(repository, "A.java", "h", "java"));
+        saveChunk(file, "content", axisVector(0, 1f));
+
+        when(voyageEmbeddingClient.embedQuery(anyString()))
+                .thenReturn(new QueryEmbeddingResult(axisVector(0, 1f), "voyage-code-3-test", 17));
+        NullPointerException unexpectedBug = new NullPointerException("simulated unrelated bug, not an LLM failure");
+        when(generationClient.generate(anyString(), anyString(), anyString())).thenThrow(unexpectedBug);
+
+        assertThatThrownBy(() -> generationService.generate(repository.getId(), "topic", null))
+                .isSameAs(unexpectedBug);
+
+        List<LlmCallLog> logs = logsFor(repository);
+        assertThat(logs).hasSize(1);
+        assertThat(logs.get(0).getPurpose()).isEqualTo("QUERY_EMBEDDING_FAILED");
+        assertThat(logs.get(0).getInputTokens()).isEqualTo(17);
     }
 
     private boolean learningMaterialRepositoryHasNoRowsFor(Repository repository) {

@@ -237,10 +237,12 @@ class SonnetGenerationClientTest {
     }
 
     @Test
-    void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
+    void throwsLlmUpstreamExceptionWithUsageWhenNoBlockHasUsableTextContent() {
         // All blocks present but none usable as text (null text / non-"text" type) -- must
-        // surface as a clear IllegalStateException (same failure pattern as the empty-array
-        // case below), never an NPE.
+        // surface as an LlmUpstreamException carrying whatever usage the response reported
+        // (design doc generation-failure-handling.md §②C-1: this call already succeeded and
+        // was billed, so that usage must not be discarded), same failure pattern as the
+        // empty-array case below, never an NPE.
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -259,13 +261,21 @@ class SonnetGenerationClientTest {
         SonnetGenerationClient client = new SonnetGenerationClient(builder, properties);
 
         assertThatThrownBy(() -> client.generate("system", "cacheable", "user"))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("no usable text content");
+                .isInstanceOf(LlmUpstreamException.class)
+                .hasMessageContaining("no usable text content")
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("GENERATION_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-sonnet-5-test");
+                    assertThat(upstream.inputTokens()).isEqualTo(4200);
+                    assertThat(upstream.outputTokens()).isEqualTo(900);
+                    assertThat(upstream.hasUsage()).isTrue();
+                });
         server.verify();
     }
 
     @Test
-    void throwsIllegalStateWhenContentArrayIsEmpty() {
+    void throwsLlmUpstreamExceptionWithUsageWhenContentArrayIsEmpty() {
         AnthropicProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
@@ -277,7 +287,39 @@ class SonnetGenerationClientTest {
         SonnetGenerationClient client = new SonnetGenerationClient(builder, properties);
 
         assertThatThrownBy(() -> client.generate("system", "cacheable", "user"))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(LlmUpstreamException.class)
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("GENERATION_FAILED");
+                    assertThat(upstream.model()).isEqualTo("claude-sonnet-5-test");
+                    assertThat(upstream.inputTokens()).isEqualTo(5);
+                    assertThat(upstream.outputTokens()).isEqualTo(0);
+                });
+        server.verify();
+    }
+
+    @Test
+    void throwsLlmUpstreamExceptionWithNullUsageWhenTheResponseBodyItselfIsMissing() {
+        // response == null is the one case where genuinely nothing is known -- every usage
+        // field must stay null rather than NPE or fabricate a value (design §⑥).
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("null", MediaType.APPLICATION_JSON));
+
+        SonnetGenerationClient client = new SonnetGenerationClient(builder, properties);
+
+        assertThatThrownBy(() -> client.generate("system", "cacheable", "user"))
+                .isInstanceOf(LlmUpstreamException.class)
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("GENERATION_FAILED");
+                    assertThat(upstream.model()).isNull();
+                    assertThat(upstream.inputTokens()).isNull();
+                    assertThat(upstream.outputTokens()).isNull();
+                    assertThat(upstream.hasUsage()).isFalse();
+                });
         server.verify();
     }
 

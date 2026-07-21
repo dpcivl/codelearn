@@ -11,10 +11,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.codelearn.domain.LearningMaterial;
 import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
+import com.codelearn.llm.LlmUpstreamException;
 import com.codelearn.repository.LearningMaterialRepository;
 import com.codelearn.repository.RepositoryRepository;
 import com.codelearn.service.GenerationService;
 import com.codelearn.service.MaterialNotFoundException;
+import com.codelearn.service.NoIndexedContentException;
 import com.codelearn.service.RepositoryNotFoundException;
 import com.codelearn.service.RepositoryNotReadyException;
 import java.util.List;
@@ -26,6 +28,7 @@ import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.web.client.RestClientException;
 
 /**
  * REST-layer tests for POST/GET /repositories/{id}/materials... (design §2.d, Week 4b).
@@ -158,6 +161,57 @@ class MaterialControllerTest {
                                 """))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("INDEXING")));
+    }
+
+    // --- generation-failure-handling.md §⑥: ApiExceptionHandler mappings for the new
+    // failure-path exception types ---
+
+    @Test
+    void generateWhenNoIndexedContentReturns409WithTheRepositoryIdInTheMessage() throws Exception {
+        when(generationService.generate(5L, "topic", null))
+                .thenThrow(new NoIndexedContentException(5L));
+
+        mockMvc.perform(post("/repositories/5/materials")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"section": "topic"}
+                                """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("5")));
+    }
+
+    @Test
+    void generateWhenLlmUpstreamExceptionReturns502WithAFixedMessageNotTheOriginal() throws Exception {
+        when(generationService.generate(5L, "topic", null))
+                .thenThrow(new LlmUpstreamException(
+                        "Anthropic API returned no usable text content (content had 2 block(s))",
+                        "GENERATION_FAILED", "claude-sonnet-5-test", 100, 0));
+
+        mockMvc.perform(post("/repositories/5/materials")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"section": "topic"}
+                                """))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("content had 2 block"))))
+                .andExpect(jsonPath("$.error").exists());
+    }
+
+    @Test
+    void generateWhenRestClientExceptionReturns502WithAFixedMessageNotTheOriginal() throws Exception {
+        when(generationService.generate(5L, "topic", null))
+                .thenThrow(new RestClientException("500 Server Error from https://api.anthropic.com/v1/messages"));
+
+        mockMvc.perform(post("/repositories/5/materials")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"section": "topic"}
+                                """))
+                .andExpect(status().isBadGateway())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("api.anthropic.com"))))
+                .andExpect(jsonPath("$.error").exists());
     }
 
     @Test

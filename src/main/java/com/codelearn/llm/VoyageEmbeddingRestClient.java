@@ -63,12 +63,19 @@ public class VoyageEmbeddingRestClient implements VoyageEmbeddingClient {
     @Override
     public QueryEmbeddingResult embedQuery(String text) {
         VoyageEmbeddingResponse response = callEmbeddingsApi(List.of(text), "query");
+        // Usage is extracted BEFORE the data-empty check below (design doc
+        // generation-failure-handling.md §②C-1, same rationale as SonnetGenerationClient):
+        // callEmbeddingsApi already guarantees `response` itself is non-null here, so a 200
+        // response with an empty `data` array may still report billed input tokens that
+        // would otherwise be discarded by the throw.
+        Integer inputTokens = response.usage() != null ? response.usage().totalTokens() : null;
         if (response.data() == null || response.data().isEmpty()) {
-            throw new IllegalStateException("Voyage API returned no embedding for the query text");
+            throw new LlmUpstreamException(
+                    "Voyage API returned no embedding for the query text",
+                    "QUERY_EMBEDDING_FAILED", response.model(), inputTokens, null);
         }
 
         float[] embedding = toFloatArray(response.data().get(0).embedding());
-        Integer inputTokens = response.usage() != null ? response.usage().totalTokens() : null;
         return new QueryEmbeddingResult(embedding, response.model(), inputTokens);
     }
 
