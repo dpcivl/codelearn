@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.codelearn.TestcontainersConfiguration;
@@ -51,6 +52,9 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -924,6 +928,174 @@ class IndexingServiceTest {
     }
 
     @Test
+    void moduleSummaryBlankSummaryIsRecordedAsAFailedModuleSummaryCallAndNotPersisted(@TempDir Path repoDir)
+            throws Exception {
+        // backlog "모듈/레포 요약 공백 미검증" item (indexing-failure-cost-accounting.md §③-4):
+        // mirrors moduleSummaryFailureWithUsageIsRecordedAsAFailedModuleSummaryCall, but the
+        // client call itself succeeds (no throw) and merely returns a blank summaryText --
+        // IndexingService's own guard, not the client's, must catch this.
+        stubSummaries();
+        Files.createDirectories(repoDir.resolve("moduleA"));
+        Files.createDirectories(repoDir.resolve("moduleB"));
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA {}\n");
+        Files.writeString(repoDir.resolve("moduleB/FileB.java"), "public class FileB {}\n");
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleA"), anyList()))
+                .thenReturn(new SummaryResult("   ", "haiku-test", 20, 0));
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleB"), anyList()))
+                .thenReturn(new SummaryResult("module B summary", "haiku-test", 10, 5));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY); // not FAILED
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleA"))
+                .isEmpty();
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleB"))
+                .isPresent(); // isolation: sibling module unaffected
+
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "MODULE_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(20);
+        assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(0);
+    }
+
+    @Test
+    void moduleSummaryBlankOnReindexLeavesThePreviouslyStoredModuleSummaryUnchanged(@TempDir Path repoDir)
+            throws Exception {
+        // The write-skip-on-throw behavior must also protect a module that already has a
+        // real summary from a *previous* index run -- a blank result on reindex must not
+        // clobber it with nothing.
+        stubSummaries();
+        Files.createDirectories(repoDir.resolve("moduleA"));
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA {}\n");
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleA"), anyList()))
+                .thenReturn(new SummaryResult("module A summary v1", "haiku-test", 20, 10));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleA"))
+                .get().extracting(ModuleSummary::getSummaryText).isEqualTo("module A summary v1");
+
+        // Change the file so moduleA is "changed" again on reindex, forcing regeneration.
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA { int x; }\n");
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleA"), anyList()))
+                .thenReturn(new SummaryResult(null, "haiku-test", 25, 0));
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleA"))
+                .get().extracting(ModuleSummary::getSummaryText)
+                .isEqualTo("module A summary v1"); // not overwritten with blank
+
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "MODULE_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(25);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "   ", "\n\t"})
+    void moduleSummaryEveryBlankVariantIsTreatedAsAFailedModuleSummaryCall(String blankText, @TempDir Path repoDir)
+            throws Exception {
+        // qa-tester audit item (a): the existing agent-a tests only exercised "   " and
+        // null across two *different* tests, never proving null/""/whitespace-only all
+        // hit the same isBlank() guard for the *module* branch specifically. Parameterized
+        // so a future regression that special-cases e.g. only String::isEmpty (not
+        // isBlank()) fails loudly here instead of only showing up for one variant.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        when(hierarchicalSummaryClient.summarizeModule(eq(""), anyList()))
+                .thenReturn(new SummaryResult(blankText, "haiku-test", 20, 0));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), ""))
+                .isEmpty();
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "MODULE_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(20);
+    }
+
+    @Test
+    void moduleSummaryBlankWithoutAModelDoesNotRecordAFailedCallLog(@TempDir Path repoDir) throws Exception {
+        // qa-tester audit item (b): the design comment on the guard asserts that a blank
+        // *result* (as opposed to a thrown LlmUpstreamException) always carries a non-null
+        // model in practice, so a failed-call row always gets logged. That assumption is
+        // about the *real* HaikuHierarchicalSummaryClient's parsing order, not something
+        // IndexingService itself enforces -- a test-double client is free to hand back
+        // SummaryResult(blank, null, null, null) directly, exercising the hasUsage()==false
+        // branch of the shared catch block. Must not throw/NPE and must not fabricate a
+        // failed-call row with a null model.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        when(hierarchicalSummaryClient.summarizeModule(eq(""), anyList()))
+                .thenReturn(new SummaryResult(null, null, null, null));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), ""))
+                .isEmpty();
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "MODULE_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).isEmpty();
+    }
+
+    @Test
+    void moduleSummaryBlankFailureDoesNotPolluteTheRepositorySummaryInputs(@TempDir Path repoDir) throws Exception {
+        // qa-tester audit item (d): moduleA's blank summary is never written, so the
+        // repository-summary pass (which reads only the *persisted* module_summary rows,
+        // per its own Javadoc) must proceed using moduleB's summary alone -- not crash, not
+        // silently include a blank/stale entry for moduleA, and still successfully reach
+        // feature extraction.
+        stubSummaries();
+        Files.createDirectories(repoDir.resolve("moduleA"));
+        Files.createDirectories(repoDir.resolve("moduleB"));
+        Files.writeString(repoDir.resolve("moduleA/FileA.java"), "public class FileA {}\n");
+        Files.writeString(repoDir.resolve("moduleB/FileB.java"), "public class FileB {}\n");
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleA"), anyList()))
+                .thenReturn(new SummaryResult("", "haiku-test", 20, 0));
+        when(hierarchicalSummaryClient.summarizeModule(eq("moduleB"), anyList()))
+                .thenReturn(new SummaryResult("module B summary", "haiku-test", 10, 5));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), "moduleA"))
+                .isEmpty();
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> repoSummaryInputCaptor = ArgumentCaptor.forClass(List.class);
+        verify(hierarchicalSummaryClient).summarizeRepository(eq(identifier), repoSummaryInputCaptor.capture());
+        // Exactly moduleB's summary, no trace of moduleA (blank or otherwise).
+        assertThat(repoSummaryInputCaptor.getValue()).containsExactly("module B summary");
+
+        // The repo-summary pass itself must still succeed end-to-end off that one input,
+        // using the default (non-blank) stub from stubExternalCalls().
+        assertThat(repository.getRepoSummaryText()).isEqualTo("a repository summary");
+        verify(featureExtractionClient, times(1)).extractFeatures(anyString(), anyString(), anyList());
+    }
+
+    @Test
     void repeatedUnchangedReindexesNeverRepeatModuleOrRepoSummaryCalls(@TempDir Path repoDir) throws Exception {
         // Belt-and-suspenders around the "changedModules empty -> zero calls" rule across
         // more than one repeated no-op reindex (not just a single second run).
@@ -1170,6 +1342,129 @@ class IndexingServiceTest {
         assertThat(failedLogs).hasSize(1);
         assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(30);
         assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(0);
+    }
+
+    @Test
+    void repositorySummaryBlankSummaryIsRecordedAsAFailedRepoSummaryCallAndSkipsFeatureExtraction(
+            @TempDir Path repoDir) throws Exception {
+        // backlog "모듈/레포 요약 공백 미검증" item (indexing-failure-cost-accounting.md §③-4):
+        // mirrors repositorySummaryFailureWithUsageIsRecordedAsAFailedRepoSummaryCall, but the
+        // client call itself succeeds (no throw) and merely returns a blank summaryText --
+        // IndexingService's own guard must catch this before writeRepositorySummary AND before
+        // extractAndWriteFeatures runs on a summary that was never actually persisted.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenReturn(new SummaryResult("", "haiku-test", 30, 0));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY); // not FAILED
+        assertThat(repository.getRepoSummaryText()).isNull(); // never successfully written
+        // Isolation: the module summary written earlier in the same pass must survive.
+        assertThat(moduleSummaryRepository.findByRepositoryIdAndModulePath(repository.getId(), ""))
+                .isPresent();
+        // Design intent (design doc addendum item 4): a blank repo summary must never reach
+        // feature extraction -- there would be nothing meaningful to extract features from.
+        verifyNoInteractions(featureExtractionClient);
+
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "REPO_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(30);
+        assertThat(failedLogs.get(0).getOutputTokens()).isEqualTo(0);
+    }
+
+    @Test
+    void repositorySummaryBlankOnReindexLeavesThePreviouslyStoredRepoSummaryUnchanged(@TempDir Path repoDir)
+            throws Exception {
+        // Same "must not clobber an existing summary" guarantee as
+        // moduleSummaryBlankOnReindexLeavesThePreviouslyStoredModuleSummaryUnchanged, one
+        // level up the hierarchy.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenReturn(new SummaryResult("repo summary v1", "haiku-test", 30, 15));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getRepoSummaryText()).isEqualTo("repo summary v1");
+
+        // Change the file so the (only) module is "changed" again, forcing repo regeneration.
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo { int x; }\n");
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenReturn(new SummaryResult(null, "haiku-test", 35, 0));
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository afterBlankReindex = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(afterBlankReindex.getRepoSummaryText()).isEqualTo("repo summary v1"); // not overwritten
+        verify(featureExtractionClient, times(1)).extractFeatures(anyString(), anyString(), anyList()); // only the v1 run
+
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "REPO_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(35);
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "   ", "\n\t"})
+    void repositorySummaryEveryBlankVariantIsTreatedAsAFailedRepoSummaryCall(String blankText, @TempDir Path repoDir)
+            throws Exception {
+        // qa-tester audit item (a), repo-level counterpart to
+        // moduleSummaryEveryBlankVariantIsTreatedAsAFailedModuleSummaryCall: the existing
+        // agent-a tests only exercised "" and null across two different tests for this
+        // branch, never whitespace-only, and never all three against the same guard.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenReturn(new SummaryResult(blankText, "haiku-test", 30, 0));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(repository.getRepoSummaryText()).isNull();
+        verifyNoInteractions(featureExtractionClient);
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "REPO_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).hasSize(1);
+        assertThat(failedLogs.get(0).getInputTokens()).isEqualTo(30);
+    }
+
+    @Test
+    void repositorySummaryBlankWithoutAModelDoesNotRecordAFailedCallLog(@TempDir Path repoDir) throws Exception {
+        // qa-tester audit item (b), repo-level counterpart to
+        // moduleSummaryBlankWithoutAModelDoesNotRecordAFailedCallLog: a test-double client
+        // handing back SummaryResult(blank, null, null, null) directly must not crash and
+        // must not fabricate a REPO_SUMMARY_FAILED row with a null model.
+        stubSummaries();
+        Files.writeString(repoDir.resolve("Solo.java"), "public class Solo {}\n");
+        when(hierarchicalSummaryClient.summarizeRepository(anyString(), anyList()))
+                .thenReturn(new SummaryResult(null, null, null, null));
+        String identifier = LocalPathSource.identifierFor(repoDir);
+
+        indexingService.indexRepository(identifier, new LocalPathSource(repoDir));
+
+        Repository repository = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(repository.getStatus()).isEqualTo(RepositoryStatus.READY);
+        assertThat(repository.getRepoSummaryText()).isNull();
+        verifyNoInteractions(featureExtractionClient);
+        List<LlmCallLog> failedLogs = llmCallLogRepository.findAll().stream()
+                .filter(l -> l.getRepository() != null && l.getRepository().getId().equals(repository.getId()))
+                .filter(l -> "REPO_SUMMARY_FAILED".equals(l.getPurpose()))
+                .toList();
+        assertThat(failedLogs).isEmpty();
     }
 
     // --- Week 6 tests added by agent-a-coder (feature extraction, design doc

@@ -316,3 +316,32 @@ main `1482254` 위에서 §⑦ 순서대로 설계 그대로 구현했다. `LlmU
   버그 클래스라 스코프에 넣지 않고 `docs/backlog.md`에 신규 항목으로 분리 등록했다(기존 33행/
   105-108행 각주는 이번 슬라이스로 닫힘 처리).
 - `./gradlew clean test --max-workers=1` 398 green. 신규 의존성·신규 LLM 호출·스키마 변경 전부 0.
+
+## ⑨ 후속 슬라이스 — 모듈/레포 요약 공백 검증 (완료, 2026-07-22)
+
+§③-4에서 이번 슬라이스 범위 밖으로 명시적으로 미룬 "반대 방향 비대칭"(빈 문자열이 성공으로
+저장됨)을 별도 슬라이스로 닫았다. 설계는 §③-4가 이미 제시한 대로: `processFile`의 파일 단위
+공백 체크를 그대로 미러링해 `IndexingService.runHierarchicalSummaryPass`에 2곳 추가.
+
+- **모듈**: `summarizeModule` 호출 직후, `writeModuleSummary` 호출 **전**에 `result.summaryText()`가
+  null/blank면 `LlmUpstreamException("...", "MODULE_SUMMARY_FAILED", result.model(),
+  result.inputTokens(), result.outputTokens())`를 던진다.
+- **레포**: `summarizeRepository` 직후, `writeRepositorySummary` 전에 동일 패턴, purpose
+  `"REPO_SUMMARY_FAILED"`. 이 throw가 `extractAndWriteFeatures` 호출(바로 다음 줄)보다 먼저
+  나므로, 빈 레포 요약을 입력으로 기능추출 Haiku 호출이 나가는 낭비도 코드 변경 없이 자연히
+  막힌다 — 설계 의도였던 부수 효과.
+- 기존 catch(모듈/레포 각각)와 `HierarchicalSummaryIndexWriter`는 **전혀 손대지 않았다** —
+  `LlmUpstreamException && hasUsage()`면 `logFailedCall`로 `_FAILED` 행을 기록하는 #14 인프라가
+  이미 이 새 throw 경로를 그대로 받아준다(설계가 예측한 대로 재사용 100%).
+- 신규 테스트 4개(`IndexingServiceTest`): (1) 모듈 공백 → `MODULE_SUMMARY_FAILED` 1행 + 해당
+  모듈 미저장 + 형제 모듈 격리, (2) 재인덱싱 시 기존에 저장돼 있던 모듈 요약이 공백 응답에
+  덮어써지지 않고 유지(신규 회귀 방지 — throw가 write 호출 자체를 막으므로), (3) 레포 공백 →
+  `REPO_SUMMARY_FAILED` 1행 + `repoSummaryText` 미변경 + `featureExtractionClient`
+  `verifyNoInteractions`(기능추출 호출 자체가 없었음을 직접 증명), (4) 재인덱싱 시 기존 레포
+  요약이 공백 응답에 덮어써지지 않고 유지 + 그 재인덱싱에서 `extractFeatures`가 다시 호출되지
+  않음(총 호출 1회 = 최초 성공 시 1회뿐).
+- 신규 의존성·신규 예외·스키마·신규 LLM 호출 전부 0(`LlmUpstreamException` 재사용).
+- 기존에 이미 DB에 저장된 빈 모듈/레포 요약(과거 버그로 저장된 데이터)에 대한 마이그레이션/
+  백필은 하지 않는다 — 이번 슬라이스는 앞으로의 인덱싱만 방지. 과거 데이터 정리가 필요해지면
+  별도 판단.
+- `./gradlew test --max-workers=1` 413 green (398 → +4 구현 시점 + QA 보강 11 = 413). QA가 공백 4종(null/""/공백/개행) 파라미터라이즈, model=null이면 `_FAILED` 미기록·NPE 없음(방어 경로), 모듈 공백이 레포 요약 입력을 오염 안 시킴(ArgumentCaptor)까지 보강.
