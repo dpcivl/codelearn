@@ -131,20 +131,57 @@ class VoyageEmbeddingRestClientTest {
     }
 
     @Test
-    void embedQueryThrowsWhenResponseHasNoData() {
+    void embedQueryThrowsLlmUpstreamExceptionWithUsageWhenResponseHasNoData() {
+        // Design doc generation-failure-handling.md §②C-1/§A #7: the response body did
+        // come back (with real billed usage), so the failure must carry that usage instead
+        // of discarding it via a bare IllegalStateException.
         VoyageProperties properties = baseProperties();
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         server.expect(requestTo("https://api.voyageai.com/v1/embeddings"))
                 .andRespond(withSuccess("""
-                        {"model": "voyage-code-3", "data": [], "usage": {"total_tokens": 0}}
+                        {"model": "voyage-code-3", "data": [], "usage": {"total_tokens": 7}}
                         """, MediaType.APPLICATION_JSON));
 
         VoyageEmbeddingRestClient client = new VoyageEmbeddingRestClient(builder, properties);
 
         assertThatThrownBy(() -> client.embedQuery("a query"))
-                .isInstanceOf(IllegalStateException.class);
+                .isInstanceOf(LlmUpstreamException.class)
+                .satisfies(e -> {
+                    LlmUpstreamException upstream = (LlmUpstreamException) e;
+                    assertThat(upstream.purpose()).isEqualTo("QUERY_EMBEDDING_FAILED");
+                    assertThat(upstream.model()).isEqualTo("voyage-code-3");
+                    assertThat(upstream.inputTokens()).isEqualTo(7);
+                    assertThat(upstream.outputTokens()).isNull();
+                    assertThat(upstream.hasUsage()).isTrue();
+                });
         server.verify();
+    }
+
+    @Test
+    void embedQueryInputTokensIsNullWhenTheResponseOmitsTheUsageObjectEntirely() {
+        // Gap-closing test (qa-tester audit, generation-failure-handling.md slice): the
+        // usage-extraction line was relocated ahead of the empty-data check in embedQuery
+        // (design §②C-1) precisely so a response with no usable data can still carry
+        // whatever usage IS known -- but no existing test exercised what happens when usage
+        // itself is entirely absent from a successful (non-empty-data) response. Mirrors
+        // SonnetGenerationClientTest's
+        // "tokenCountsAreNullWhenTheResponseOmitsTheUsageObjectEntirely" for the Voyage side.
+        VoyageProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.voyageai.com/v1/embeddings"))
+                .andRespond(withSuccess("""
+                        {"model": "voyage-code-3", "data": [{"embedding": [0.1, 0.2], "index": 0}]}
+                        """, MediaType.APPLICATION_JSON));
+
+        VoyageEmbeddingRestClient client = new VoyageEmbeddingRestClient(builder, properties);
+
+        QueryEmbeddingResult result = client.embedQuery("a query");
+
+        server.verify();
+        assertThat(result.embedding()).containsExactly(0.1f, 0.2f);
+        assertThat(result.inputTokens()).isNull();
     }
 
     // --- Gap-closing tests added by qa-tester (Week 3 audit) ---
