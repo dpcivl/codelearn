@@ -133,3 +133,7 @@
 ## 배치 API 인덱싱 — 설계 완료·구현 보류 (park, 2026-07-21)
 
 - **`docs/design/batch-api-indexing.md`** 설계 완료. 정량 근거로 **지금 구현 안 함** 결정(`docs/decisions.md` "배치 API 인덱싱: 정량 근거로 보류" 참조). 파일별 Haiku 요약을 Message Batches API(입출력 50% 할인)로 전환하는 슬라이스지만, 인덱싱 레포당 1회 재사용이라 절감액이 작고(추정 레포당 ≈$0.33) 파이프라인 2단계 재구조화·스레드풀 점유·`/progress`/하트비트 설계 충돌 등 복잡도가 크다. 다시 꺼낼 조건: 멀티유저 볼륨 증가 / 대형 레포 / `/progress` 재설계. 착수 시 설계 §②~§⑦ 그대로 사용.
+
+## 실사용 중 발견 — CI 플레이키 프론트 테스트 (2026-07-21, PR #11에서 관찰)
+
+- **[플레이키] `RepositoryDetailPage.test.tsx` — `disables the "생성" button while not READY, and enables it once READY`** — CI에서 간헐 실패(`Unable to find an element with the text: "레포가 READY 상태여야 학습자료를 생성할 수 있습니다."`). PR #11(백엔드 전용 변경, 프론트 무관)에서 **동일 커밋인데 push-run은 실패·PR-run은 통과**, 로컬 3회 연속 35/35 통과로 순수 플레이키 확인 → 실패 잡 재실행으로 병합. 원인 추정: 상태 전이(비-READY→READY) 후 헬퍼 텍스트가 렌더되기 전에 동기 `getByText`로 조회(async 대기 부족). 안정화 시 해당 단언을 `findByText`/`waitFor`로 바꾸는 별도 슬라이스로. 지금은 기록만.
