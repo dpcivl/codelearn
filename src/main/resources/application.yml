@@ -124,7 +124,23 @@ codelearn:
 # current public pricing pages before trusting estimated_cost for a real spend decision
 # (same "verify before trust" footnote as the model-id defaults above). Tracked in
 # docs/backlog.md.
+# Week 6: retry + backoff policy shared by all three vendor-scoped RestClient.Builder
+# beans (LlmRestClientConfig) via LlmRetryInterceptor (design doc week6-retry-backoff.md
+# §1). Only 429 (rate limit) and 5xx responses are retried; every other 4xx (401/403/404/
+# etc.) is returned immediately, never retried. Confirmed against Anthropic's/Voyage's live
+# docs on 2026-07-21 (design doc "공식 문서 실시간 검증 결과"): Anthropic sends
+# Retry-After on 429s and documents exponential-backoff retry for 5xx (529 "overloaded"
+# included, since it falls in the 5xx range); Voyage does not document a Retry-After
+# header, so its 429s always fall back to the exponential-backoff-with-jitter path below.
+# max-delay-millis caps BOTH paths (a vendor-supplied Retry-After can never force an
+# unbounded wait). These are unmeasured first estimates (design §1.4), same
+# "tune after real usage" footnote as codelearn.indexing.async.* above.
 llm:
+  retry:
+    max-attempts: 4
+    base-delay-millis: 500
+    multiplier: 2.0
+    max-delay-millis: 20000
   pricing:
     models:
       claude-haiku-4-5-20251001:

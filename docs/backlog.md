@@ -8,6 +8,14 @@
   — 호출당 비용 0 + 코드가 제3자로 전송되지 않음. Voyage API의 대안.
   v0 배포 후 재검토.
 
+- **[Phase 1] private 레포 지원 = GitHub App** — v0 Non-goal(CLAUDE.md §1)이던 private 레포 인덱싱을 GitHub App으로 연다. **왜 OAuth App이 아니라 GitHub App인가:** OAuth App은 사용자 계정 전체 스코프(과다 권한)를 받는 반면, GitHub App은 **레포 단위로 설치**되고 **단수명(short-lived) installation 토큰**을 발급받아 최소 권한·자동 만료가 된다 — 프라이버시(PROJECT_SPEC §6 "전송 최소화") 서사와 정합.
+  - **구현 훅(작음):** 클론 계층은 이미 추상화돼 있어 침습 최소. `GitCloneSource`가 만드는 clone URL에 `https://x-access-token:<installation_token>@github.com/<owner>/<repo>.git` 형태로 토큰만 끼우면 됨 + 새 `sourceType`(예: `GITHUB_APP`) 추가 + installation 토큰 발급/갱신 서비스.
+  - **선결(비차단이지만 필수):** ① installation 토큰은 만료되므로 **로깅·에러메시지에 토큰 유출 금지**(현 `GitCloneSource` 하드닝 항목과 연결), ② private 코드를 다루기 시작하는 순간 **프라이버시 문서(PROJECT_SPEC §6)** 를 실제 사용자향으로 승격 필요, ③ 멀티유저 인증(현재 "단일 신뢰 사용자" 전제)과 함께 설계해야 의미 있음 — 즉 이 항목은 Phase 1의 OAuth/멀티유저 껍데기와 **묶어서** 진행.
+
+## 품질 개선 (Phase 0 세로선 배포 후 검토)
+
+- **[품질] 청킹 tree-sitter(AST) 전환 검토** — 현재 `Chunker`는 **정규식 휴리스틱**으로 함수/클래스 경계를 근사하고(+ 실패 시 크기 기반 폴백), W2에서 tree-sitter는 "v0에 과하다"고 명시적으로 기각했던 사항. 하지만 청크 경계 품질이 곧 **RAG 검색 정밀도 → 학습자료 품질**로 직결되므로, 실사용 자료 품질이 아쉬우면 언어별 **AST(tree-sitter) 기반 청킹**으로 정밀화 검토. 이점: 심볼 경계 정확(중간 절단 없음)·언어 인지·초대형 심볼의 논리적 분할 가능(현 backlog "초대형 단일 심볼 미분할[미약]" 항목도 함께 해소). 비용/리스크: 네이티브 바인딩(신규 의존성 — CLAUDE.md §2 승인 필요) + 언어별 문법 유지보수. **판단 기준:** 정규식 청킹이 실제로 자료 품질을 떨어뜨린다는 관찰이 나온 뒤에만 착수(선제 도입은 오버엔지니어링).
+
 ## Week 1 리뷰에서 나온 후속(비차단) — `docs/reviews/week1-skeleton-db.md`
 
 - ~~**[W2 시작 전] 엔티티 타임스탬프 자동화**~~ — **W2에서 해소.** `Repository`/`SourceFile`에 `@CreationTimestamp`/`@UpdateTimestamp` 적용, `insertable=false, updatable=false` 제거(`docs/design/week2-indexing.md` §2.f). *(리뷰 보통 #1)*
@@ -27,7 +35,7 @@
 
 ## Week 4c에서 나온 후속(비차단)
 
-- **[실비용 신뢰 전] 가격표 최신화 확인** — `application.yml`의 `llm.pricing.models.*`(Haiku/Sonnet/Voyage 입출력 단가)는 구현 시점 스냅샷 리터럴이지 실시간 피드가 아니다. Anthropic/Voyage 공개 가격표는 바뀌므로, `estimated_cost`를 실제 지출 판단에 쓰기 전 반드시 최신 가격으로 재확인할 것(Haiku 모델 id에 붙인 것과 동일한 "verify before trust" 각주 — `AnthropicProperties`/`LlmPricingProperties` Javadoc 참고).
+- ~~**[실비용 신뢰 전] 가격표 최신화 확인**~~ — **확인 완료(2026-07-21).** `application.yml`의 `llm.pricing.models.*`를 공식 공개가와 대조: **Haiku 4.5 = $1/MTok(입력)·$5/MTok(출력)**, **Sonnet(claude-sonnet-5) = $3/MTok·$15/MTok**, **Voyage voyage-code-3 = $0.18/MTok(무료 200M 토큰 유지)** — 전부 일치. Week 5 첫 실검증의 `llm_call_log.estimated_cost`가 이 단가로 정확히 역산됨(인덱싱 ≈$0.02, 자료 1편 ≈$0.05). 가격은 여전히 실시간 피드가 아닌 스냅샷 리터럴이므로 "verify before trust" 각주(`AnthropicProperties`/`LlmPricingProperties` Javadoc)는 유지 — 향후 벤더가 단가를 바꾸면 다시 대조할 것.
 - **[정리]** `SonnetGenerationClient`의 응답 `usage`에 `cache_control` 사용 시 Anthropic이 함께 내려줄 수 있는 `cache_creation_input_tokens`/`cache_read_input_tokens`는 현재 파싱하지 않고 `@JsonIgnoreProperties(ignoreUnknown = true)`로 무시한다(파싱 자체는 안전, 크래시 없음). `llm_call_log`에 이를 담을 별도 컬럼이 없고, Anthropic의 캐시 쓰기/읽기 단가는 일반 입력 단가와 다른 계층 구조라 `LlmCostCalculator`의 단순 input/output 단가 모델로는 정확히 반영 불가 — 캐시가 실제로 히트하는 요청의 `estimated_cost`는 근사치(실제보다 약간 과다 추정 가능)임을 인지. 필요해지면 스키마 확장(`llm_call_log`에 캐시 토큰 컬럼 추가) 후 재검토.
 - **[미약]** `GenerationService.buildCacheableContext`가 매번 `"Repository summary:\n"` 접두사 + `repository.getRepoSummaryText()`(또는 미생성 플레이스홀더)를 조합하므로, 레포가 아직 레포 요약이 없는 상태(`repo_summary_text IS NULL`)에서 생성 요청이 오면 캐시 블록이 매번 동일한 짧은 플레이스홀더 문자열이 된다 — 무해하지만(캐시 히트해도 절감 미미) 낭비되는 캐시 쓰기 프리미엄 1회는 발생. 실사용 관찰 후 필요하면 "레포 요약이 없으면 캐시 블록 자체를 생략" 최적화 검토(design §2.e "조건부 캐싱 로직 추가는 오히려 오버엔지니어링" 판단과 동일한 톤으로, 지금은 만들지 않음).
 
@@ -59,3 +67,11 @@
 
 - **[W6]** Voyage/Anthropic API 호출의 429(레이트리밋)/5xx에 대한 재시도/백오프가 아직 없음 — 지금까지는 설계 시점 예상(design week4-generation-async.md §2.h, week5-deployment.md R10)이었지만, 첫 실제 검증에서 Voyage 무료 티어(3 RPM/10K TPM)로 실제 429가 다수 발생해 구체적으로 확인됨(이슈 4). v0 규모에선 "결제수단 등록으로 한도 완화 + 증분 재인덱싱으로 NULL 임베딩 자연 치유"라는 우회로 넘겼으나, 재시도 로직 자체는 여전히 W6 스코프.
 - **[관찰]** `claude-sonnet-5`는 `temperature`를 deprecated로 거부하는데(이번에 수정 완료), `claude-haiku-4-5-20251001`은 현재 여전히 `temperature`를 받아들인다 — 다만 향후 Haiku 쪽도 같은 이유로 deprecated될 가능성을 배제할 수 없음. `HaikuSummaryClient`/`HaikuHierarchicalSummaryClient`는 지금 당장 수정하지 않되, 다음에 Haiku 모델 id를 올릴 때(예: 차기 Haiku 세대) 같은 400을 다시 겪을 수 있다는 점을 미리 인지만 해둔다.
+
+## Week 6에서 나온 후속(비차단) — `docs/reviews/week6-retry-backoff.md`
+
+- **[W6 후속] 인덱싱 async 풀 재시도 점유 실측** — prod 풀(core=1/max=2)에서 재시도 누적 대기(최악 ~60초/호출)가 실제로 인덱싱 처리량을 얼마나 늦추는지 실사용 후 관찰, 필요시 풀 크기 또는 `llm.retry.max-delay-millis`/`max-attempts` 조정. (리뷰 보통 #1)
+- **[W6 후속] Sonnet 생성 경로 재시도 UX 관찰** — 동기(Tomcat 요청 스레드) 재시도 누적 대기가 실제로 체감되는 수준인지, 필요시 "재시도 중" 상태를 사용자에게 노출하거나 폴링 방식으로 전환 검토. (리뷰 미약 #1)
+- **[W6 후속] 429/5xx 에러 응답 과금 여부 실제 청구서로 확인** — "에러 응답은 과금 안 됨"이라는 현재 가정(design week6-retry-backoff.md §3 R3)을 실제 Anthropic/Voyage 청구 내역과 대조. (리뷰 미약 #2)
+- **[W6 후속] `LlmRetryProperties` 값 검증 부재** — `max-attempts`/`base-delay-millis`/`multiplier`/`max-delay-millis`에 음수·0 등 비정상 값이 설정돼도 바인딩 단계에서 막지 않음. 인터셉터 쪽에서 이미 안전하게 캡·방어하고 있어 실질 위험은 없으나, 설정 실수를 조기에 드러내려면 `@ConfigurationProperties` 바인딩 시 범위 체크(예: `@Positive`) 추가 검토. (리뷰 미약 #3)
+- 설계 문서가 이미 남긴 후속 후보 재확인(design week6-retry-backoff.md §2.c/§2.d/R7, 지금은 안 만듦): 클라이언트 측 rate limiting(Voyage 낮은 RPM 대응), 타임아웃/네트워크 예외 재시도, 벤더별 재시도 정책 분리.
