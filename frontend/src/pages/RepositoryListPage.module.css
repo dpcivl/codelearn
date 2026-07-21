@@ -70,6 +70,21 @@
   color: var(--color-text-muted);
 }
 
+/* FAILED-row failure reason, 1-line summary (design doc week6-indexing-status.md §②C,
+   backlog "RepositoryListPage FAILED 행 1줄 요약 미구현"). Full text is still in the DOM
+   (title attribute + text content) for accessibility/tests -- only the visual line is
+   clamped. Full text remains available on the detail page's ErrorState. */
+.errorSubtext {
+  width: 100%;
+  max-width: 28rem;
+  margin-top: 0.15rem;
+  overflow: hidden;
+  color: var(--color-danger);
+  font-size: 0.75rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Responsive: collapse the table into stacked cards on narrow screens (design doc §②-4
    "표를 좁은 화면에서 카드형으로 접는 수준"). */
 @media (max-width: 600px) {

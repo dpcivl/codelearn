@@ -1,9 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { RepositoryListPage } from './RepositoryListPage';
 import * as repositoriesApi from '../api/repositories';
 import { ApiError } from '../api/client';
+import type { RepositoryStatus } from '../api/types';
 
 // Smoke test 1 (design doc week6-frontend-react.md §⑥): the list component's four
 // request states -- loading, empty, error, populated -- each render something sane.
@@ -95,6 +96,156 @@ describe('RepositoryListPage request states', () => {
 
     expect(await screen.findByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
     expect(document.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  // FAILED-row failure reason summary (design doc week6-indexing-status.md §②C, backlog
+  // "RepositoryListPage FAILED 행 1줄 요약 미구현" -- closes this gap).
+  it('shows the failure reason under the identifier for a FAILED repository row', async () => {
+    vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      {
+        id: 1,
+        identifier: 'octocat/broken-repo',
+        status: 'FAILED',
+        lastIndexedAt: null,
+        errorMessage: 'Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)',
+      },
+    ]);
+
+    renderPage();
+
+    expect(
+      await screen.findByText('Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)'),
+    ).toBeInTheDocument();
+  });
+
+  // Gap-closing: non-FAILED rows must never render a failure-reason line, even though
+  // the response shape technically allows errorMessage to be present (backend write-time
+  // invariant says it won't be, but the frontend must not assume that blindly).
+  it.each<RepositoryStatus>(['READY', 'INDEXING', 'PENDING'])(
+    'does not show a failure reason for a %s row',
+    async (status) => {
+      vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+        { id: 1, identifier: 'octocat/hello-world', status, lastIndexedAt: null, errorMessage: null },
+      ]);
+
+      renderPage();
+
+      await screen.findByText('octocat/hello-world');
+      expect(screen.queryByTitle(/.+/)).not.toBeInTheDocument();
+    },
+  );
+
+  // Gap-closing: a very long errorMessage still renders fully in the DOM (ellipsis is a
+  // CSS concern, not a truncation concern -- the full text must remain present so users
+  // can inspect via title/detail page).
+  it('renders a very long errorMessage in full (ellipsis is CSS-only, not DOM truncation)', async () => {
+    const longMessage = new Array(10).fill('네트워크 오류로 레포에 연결할 수 없습니다.').join(' ');
+    vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      { id: 1, identifier: 'octocat/broken-repo', status: 'FAILED', lastIndexedAt: null, errorMessage: longMessage },
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText(longMessage)).toBeInTheDocument();
+  });
+
+  // Gap-closing test (qa-tester audit): the type comment on `RepositoryResponse.errorMessage`
+  // ("non-null only while status === 'FAILED'") is a *backend* write-time invariant that the
+  // frontend explicitly does not re-check (per api/types.ts jsdoc) -- so a FAILED row with a
+  // null errorMessage must not blow up or render an empty/broken subtext element.
+  it('does not render a failure-reason line for a FAILED row with a null errorMessage', async () => {
+    vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      { id: 1, identifier: 'octocat/broken-repo', status: 'FAILED', lastIndexedAt: null, errorMessage: null },
+    ]);
+
+    renderPage();
+
+    const identifierCell = (await screen.findByText('octocat/broken-repo')).closest('td')!;
+    expect(within(identifierCell).queryByTitle(/.+/)).not.toBeInTheDocument();
+    expect(identifierCell.querySelector('div')).toBeNull();
+  });
+
+  // Gap-closing test: same defensive guard, but for an empty-string errorMessage (falsy,
+  // but distinct from null -- the `&&` guard in the component must treat both the same way).
+  it('does not render a failure-reason line for a FAILED row with an empty-string errorMessage', async () => {
+    vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      { id: 1, identifier: 'octocat/broken-repo', status: 'FAILED', lastIndexedAt: null, errorMessage: '' },
+    ]);
+
+    renderPage();
+
+    const identifierCell = (await screen.findByText('octocat/broken-repo')).closest('td')!;
+    expect(within(identifierCell).queryByTitle(/.+/)).not.toBeInTheDocument();
+    expect(identifierCell.querySelector('div')).toBeNull();
+  });
+
+  // Gap-closing test (qa-tester audit, XSS regression): unlike `identifier`, `errorMessage`
+  // is a *new* field being rendered into the DOM by this slice -- it needs its own escaping
+  // proof, not just a borrowed assumption from the existing identifier XSS test.
+  it('renders an errorMessage containing HTML-like markup as plain text, not executable markup', async () => {
+    vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      {
+        id: 1,
+        identifier: 'octocat/broken-repo',
+        status: 'FAILED',
+        lastIndexedAt: null,
+        errorMessage: '<img src=x onerror=alert(1)>',
+      },
+    ]);
+
+    renderPage();
+
+    expect(await screen.findByText('<img src=x onerror=alert(1)>')).toBeInTheDocument();
+    expect(document.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  // Gap-closing test (qa-tester audit): the it.each above proves non-FAILED rows never show
+  // a reason, but never proved *selectivity* within a single mixed-status list -- i.e. that
+  // the FAILED row's reason doesn't leak onto (or get suppressed by) sibling rows.
+  it('shows the failure reason only on the FAILED row when the list has a mix of statuses', async () => {
+    vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      { id: 1, identifier: 'octocat/ready-repo', status: 'READY', lastIndexedAt: '2026-01-01T00:00:00Z', errorMessage: null },
+      { id: 2, identifier: 'octocat/broken-repo', status: 'FAILED', lastIndexedAt: null, errorMessage: 'Git 클론 실패' },
+      { id: 3, identifier: 'octocat/indexing-repo', status: 'INDEXING', lastIndexedAt: null, errorMessage: null },
+    ]);
+
+    renderPage();
+
+    const readyCell = (await screen.findByText('octocat/ready-repo')).closest('td')!;
+    const failedCell = (await screen.findByText('octocat/broken-repo')).closest('td')!;
+    const indexingCell = (await screen.findByText('octocat/indexing-repo')).closest('td')!;
+
+    expect(within(failedCell).getByText('Git 클론 실패')).toBeInTheDocument();
+    expect(within(readyCell).queryByTitle(/.+/)).not.toBeInTheDocument();
+    expect(within(indexingCell).queryByTitle(/.+/)).not.toBeInTheDocument();
+  });
+
+  // Regression: clicking a FAILED row (now with an extra subtext element inside the
+  // identifier cell) still navigates to the detail page like every other row -- the new
+  // subtext <div> must not swallow the row's onClick.
+  it('still navigates to the detail page when a FAILED row is clicked', async () => {
+    vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      {
+        id: 7,
+        identifier: 'octocat/broken-repo',
+        status: 'FAILED',
+        lastIndexedAt: null,
+        errorMessage: '인덱싱 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
+      },
+    ]);
+
+    render(
+      <MemoryRouter initialEntries={['/repositories']}>
+        <Routes>
+          <Route path="/repositories" element={<RepositoryListPage />} />
+          <Route path="/repositories/:id" element={<div>상세 페이지 7</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    const identifierCell = await screen.findByText('octocat/broken-repo');
+    fireEvent.click(identifierCell.closest('tr')!);
+
+    expect(await screen.findByText('상세 페이지 7')).toBeInTheDocument();
   });
 });
 

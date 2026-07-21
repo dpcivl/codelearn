@@ -119,7 +119,7 @@
 
 ## Week 6에서 나온 후속(비차단) — `docs/design/week6-indexing-status.md`
 
-- **[정리] `RepositoryListPage` FAILED 행 1줄 요약 미구현** — 설계 §②C에서 "선택 사항으로 권고"라 명시했고, 이번 슬라이스는 상세 페이지(`RepositoryDetailPage`)의 `ErrorState` 표시만 구현했다. 목록 화면(현재 3컬럼 표)에서 FAILED 행에 `errorMessage` 1줄 요약(ellipsis 처리, 클릭 시 상세 페이지에서 전문 확인)을 얹는 건 곁다리 개선으로 남겨둠 — 실사용에서 목록만 보고 실패 사유를 못 봐 불편하다는 관찰이 나오면 별도 슬라이스로 착수.
+- ~~**[정리] `RepositoryListPage` FAILED 행 1줄 요약 미구현**~~ — **완료(2026-07-22).** `RepositoryListPage.tsx`의 identifier 셀에 FAILED 행에서만(`status === 'FAILED' && errorMessage`) `errorMessage`를 서브텍스트로 렌더(CSS ellipsis, `title` 속성으로 전문 hover 확인). 백엔드·신규 의존성 변경 0. 상세는 `docs/design/week6-indexing-status.md` 구현 로그 §6 참고.
 - **[정리] 상시(always-on) JaCoCo 커버리지 태스크 부재** — 이번 슬라이스(및 그 이전부터)까지 커버리지는 QA 감사가 수동으로 짚어주는 방식에 의존하고 있고, `./gradlew test`에 커버리지 리포트를 자동으로 붙이는 JaCoCo 플러그인은 아직 없다(신규 Gradle 플러그인 추가라 CLAUDE.md §2 "새 의존성 추가 전 물어볼 것"에 해당, 사용자 승인 필요). 슬라이스 수가 늘어나며 회귀 커버리지 갭이 반복 발견되면 도입 검토.
 - **[미약]** `RepositoryDetailPage`의 상태 폴링(`repoState`)과 진행률 폴링(`progressState`)은 각각 독립된 `usePolling`/`setInterval`이라, `progressState`의 인터벌이 `isPolling`이 `false→true`로 바뀐 시점(즉 `repoState`가 첫 응답을 받은 후)에야 시작돼 두 틱 사이에 약간의 위상차가 생길 수 있다. 기능적으로는 문제없음(둘 다 계속 4초 간격으로 폴링) — 설계가 이미 "폴링 부하 2배"를 인지·수용했으므로 이 위상차 자체는 결함이 아니라 참고 기록. (`docs/reviews/week6-indexing-status.md` §5 미약 #1)
 

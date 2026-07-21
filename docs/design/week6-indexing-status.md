@@ -179,4 +179,14 @@ frontend/src/
 2. **실검증(브라우저)**: 존재하지 않는 레포 URL로 인덱싱을 트리거해 실제로 `FAILED` 상태를 만들고, 화면에 "오류: Git 클론 실패 — 레포를 찾을 수 없습니다 (존재하지 않거나 private일 수 있음)"라는 정제된 문구만 표시됨을 확인했다(임시 디렉토리 경로·원본 stderr 등 유출 없음). git clone 실패는 LLM 호출 이전 단계라 이 검증 자체의 토큰 비용은 0.
 3. **리뷰/QA 확정 사항**: 리뷰가 `GitCloneSource`의 clone 실패 stderr 원문(서버 임시 경로를 포함할 수 있음)이 예외 메시지에 실제로 섞여 들어옴을 코드 추적으로 확인 — 설계가 §④에서 우려했던 유출 위협이 이론이 아니라 실재하는 경로였고, `IndexingFailureMessages`의 "키워드 매칭 → 고정 상수" 구조가 이를 정확히 차단함을 보안 회귀 테스트 2건(원본 메시지 부분 문자열 미포함, 서버 임시 경로 미포함)으로 확정했다. QA가 이후 감사에서 커버리지 갭 7건을 추가로 메꿨다(단독 키워드 매칭 케이스, phase 계산에서 `status`가 null인 경우의 FAILED/PENDING 분기, 목록 응답의 `errorMessage` 필드, 프론트 XSS 비회귀 확인, PENDING 상태 폴링 동작). 최종 `./gradlew test` 337개, `npm test` 85개 전부 그린.
 4. **운영 메모(재발 방지)**: 샌드박스 환경에서 Gradle을 병렬 워커로 실행하면 실제 테스트 결과와 무관하게 JUnit XML 리포트 writer 단계에서 `Buffer underflow`/`EOFException`류 오류로 빌드가 실패한 것처럼 보이는 아티팩트가 발생했다(리뷰·QA 양쪽에서 재현·확인). `--max-workers=1`로 실행하면 정상적으로 `BUILD SUCCESSFUL`이 나온다 — 이 증상을 향후 "테스트 실패"로 오판하지 말 것.
-5. **유보(backlog로 이관)**: 다음은 이번 슬라이스 범위 밖으로 유보하고 `docs/backlog.md`에 신규 항목으로 보강했다 — `RepositoryListPage`의 FAILED 행 1줄 요약(설계에서 이미 "선택 사항"으로 명시, 미구현 상태 유지), 상시(always-on) JaCoCo 커버리지 태스크 도입(신규 Gradle 플러그인이라 별도 승인 필요), 두 폴링 타이머(`repoState`/`progressState`)의 위상차(리뷰에서 미약 등급, 기능 결함 아님).
+5. **유보(backlog로 이관)**: 다음은 이번 슬라이스 범위 밖으로 유보하고 `docs/backlog.md`에 신규 항목으로 보강했다 — `RepositoryListPage`의 FAILED 행 1줄 요약(설계에서 이미 "선택 사항"으로 명시, 미구현 상태 유지 — **2026-07-22 후속 슬라이스에서 완료, §6 참고**), 상시(always-on) JaCoCo 커버리지 태스크 도입(신규 Gradle 플러그인이라 별도 승인 필요), 두 폴링 타이머(`repoState`/`progressState`)의 위상차(리뷰에서 미약 등급, 기능 결함 아님).
+
+## 구현 로그 추가분 — `RepositoryListPage` FAILED 행 1줄 요약 (2026-07-22)
+
+§②C가 "선택 사항"으로 권고만 하고 미뤄뒀던 목록 화면 슬라이스. 스펙이 이미 정해져 있는 작은 프론트 전용 변경이라 별도 design 문서 없이 여기 addendum으로 남긴다.
+
+- **구현**: `RepositoryListPage.tsx`의 identifier 셀에 `repo.status === 'FAILED' && repo.errorMessage`일 때만 `<div className={styles.errorSubtext} title={repo.errorMessage}>`를 추가 렌더 — 리액트 기본 텍스트 바인딩이라 `dangerouslySetInnerHTML` 없이 XSS 안전. `errorMessage`가 null(=FAILED 아님)이면 아무것도 렌더하지 않아 다른 상태 행은 기존과 동일. 행 클릭→상세 이동(`styles.row` onClick)은 그대로 유지 — 서브텍스트가 별도 클릭 핸들러를 갖지 않으므로 이벤트 버블링으로 자연히 상속됨.
+- **CSS**: `RepositoryListPage.module.css`에 `.errorSubtext` 1개 추가(`color: var(--color-danger)`, `font-size: 0.75rem`, `overflow: hidden` + `text-overflow: ellipsis` + `white-space: nowrap`, `max-width: 28rem`). `--color-danger`는 `index.css`가 이미 라이트/다크 두 톤을 정의해 두고 있어 별도 `prefers-color-scheme` 분기 불필요. 좁은 화면(≤600px, 기존 카드형 반응형 분기)에서도 `width: 100%`로 컬럼 폭에 맞춰 줄어듦.
+- **테스트(`RepositoryListPage.test.tsx`, 실제 렌더 확장)**: (a) FAILED 행에 `errorMessage` 텍스트 렌더, (b) READY/INDEXING/PENDING 3개 상태 모두 실패 사유 미표시(`errorMessage: null` 픽스처, `queryByTitle` 부재로 검증), (c) 매우 긴 `errorMessage`도 DOM엔 전문이 그대로 존재(ellipsis는 CSS 전용, 텍스트 잘림 아님), (d) FAILED 행 클릭 시에도 기존과 동일하게 상세 페이지로 라우팅(실제 `<Routes>`로 렌더해 목적지 텍스트 확인 — 회귀 없음).
+- **결과**: `npx vitest run` 102/102 그린(신규 4건 포함), `npx tsc --noEmit` 0, `npm run build` 성공. 신규 의존성 0, 백엔드 변경 0, 신규 LLM 호출 0.
+- **backlog 갱신**: "RepositoryListPage FAILED 행 1줄 요약 미구현" 항목 완료 처리(`docs/backlog.md`).
