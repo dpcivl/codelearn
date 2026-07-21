@@ -110,6 +110,81 @@
   line-height: 1.5;
 }
 
+/* Syntax highlighting token colors (rehype-highlight, design doc
+   code-syntax-highlighting.md). react-markdown/rehype-highlight emits the `hljs`/`hljs-*`
+   class names as plain global strings (not CSS-module-scoped classNames), so a bare `.hljs`
+   selector here would get hashed by CSS Modules and never match the rendered DOM -- these
+   must use `:global(...)`. Scoped under `.content pre code` so nothing leaks outside the
+   markdown body. Small hand-picked palette (not a full imported theme) covering the token
+   classes hljs commonly emits for mainstream languages (JS/TS/Java/Python/etc). */
+.content pre code:global(.hljs) {
+  color: var(--color-text);
+}
+
+.content pre code :global(.hljs-comment),
+.content pre code :global(.hljs-quote) {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.content pre code :global(.hljs-keyword),
+.content pre code :global(.hljs-selector-tag),
+.content pre code :global(.hljs-literal),
+.content pre code :global(.hljs-built_in) {
+  color: #cf222e;
+}
+
+.content pre code :global(.hljs-string),
+.content pre code :global(.hljs-attr),
+.content pre code :global(.hljs-doctag) {
+  color: #0a7d3f;
+}
+
+.content pre code :global(.hljs-number) {
+  color: #6639ba;
+}
+
+.content pre code :global(.hljs-title),
+.content pre code :global(.hljs-title.function_),
+.content pre code :global(.hljs-function) {
+  color: #8250df;
+}
+
+.content pre code :global(.hljs-type),
+.content pre code :global(.hljs-class .hljs-title) {
+  color: #953800;
+}
+
+@media (prefers-color-scheme: dark) {
+  .content pre code :global(.hljs-keyword),
+  .content pre code :global(.hljs-selector-tag),
+  .content pre code :global(.hljs-literal),
+  .content pre code :global(.hljs-built_in) {
+    color: #ff7b72;
+  }
+
+  .content pre code :global(.hljs-string),
+  .content pre code :global(.hljs-attr),
+  .content pre code :global(.hljs-doctag) {
+    color: #7ee787;
+  }
+
+  .content pre code :global(.hljs-number) {
+    color: #d2a8ff;
+  }
+
+  .content pre code :global(.hljs-title),
+  .content pre code :global(.hljs-title.function_),
+  .content pre code :global(.hljs-function) {
+    color: #d2a8ff;
+  }
+
+  .content pre code :global(.hljs-type),
+  .content pre code :global(.hljs-class .hljs-title) {
+    color: #ffa657;
+  }
+}
+
 .content table {
   display: block;
   overflow-x: auto;

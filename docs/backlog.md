@@ -125,7 +125,7 @@
 
 ## Week 6에서 나온 후속(비차단) — `docs/design/week6-material-display.md`
 
-- **[품질] 코드블록 구문강조(syntax highlighting)** — 이번 슬라이스는 `react-markdown`+`remark-gfm`으로 마크다운 렌더링만 도입(코드블록은 mono 폰트·배경·가로 스크롤만, 언어별 색상 강조 없음). `rehype-highlight`/`react-syntax-highlighter` 등은 신규 의존성 추가 승인이 더 필요해 이번 범위에서 명시적으로 제외(design §②B). 실사용에서 코드 비중이 큰 자료의 가독성이 아쉬우면 재검토.
+- ~~**[품질] 코드블록 구문강조(syntax highlighting)**~~ — **완료(2026-07-22, `docs/design/code-syntax-highlighting.md`).** `rehype-highlight@^7.0.2`(승인됨)를 `ReactMarkdown`의 `rehypePlugins`에 추가(`detect:true`+`ignoreMissing:true`), `MaterialDetailPage.module.css`에 `:global(.hljs-*)`로 토큰 색상 직접 정의(라이트/다크 대응). `rehype-raw`는 여전히 미추가 — AST 텍스트 토큰에 className만 부여할 뿐 원시 HTML을 파싱/주입하지 않아 기존 XSS 방어 전제가 그대로 유지됨(회귀 테스트로 실증). 번들 gzip 기준 +53kB(+40%, 132→185kB) 증가는 감수.
 
 ## Phase 2 — 수익화 (park, 2026-07-21)
 
@@ -146,3 +146,8 @@
 ## 생성 실패 처리에서 파생된 후속 (2026-07-21, PR 리뷰에서 발견)
 
 - ~~**[리포팅] `CostReportService` 명명 버킷에 `_FAILED` purpose 미포함**~~ — **완료(2026-07-21, `docs/design/cost-report-failed-bucket.md`).** `CostReportService.bucketFor`를 `Predicate<String>` 기반으로 일반화하고 `failed`(=`purpose.endsWith("_FAILED")`) 버킷을 신설, `CostReportResponse`에 `failed` 필드 additive로 추가. 이제 `indexing`+`generation`+`failed` = `totalEstimatedCostUsd`가 항상 성립. 프론트 비용 카드에도 `failed.calls > 0`일 때만 "실패로 날린 비용" 조건부 노출. 원 문제("생성 실패 슬라이스가 실패한 유료 호출을 `llm_call_log`에 `QUERY_EMBEDDING_FAILED`/`GENERATION_FAILED`로 기록하지만 명명 버킷엔 안 잡힘")는 완전히 해소됨. (리뷰 `docs/reviews/generation-failure-handling.md` 보통 발견 #1)
+
+## 구문강조 슬라이스에서 나온 후속 (2026-07-22, 비차단)
+
+- **[성능] 구문강조 번들 +40%(gzip 132→185KB)** — `rehype-highlight`(highlight.js common 서브셋)가 언어 정의를 다수 포함해 번들이 커짐. v0에선 수용. 실사용 체감 지연이 관찰되면 (a) 자료 상세 라우트 lazy-import(현재 프로젝트에 코드 스플리팅 패턴 없음) 또는 (b) lowlight에 실제 필요한 언어만 수동 등록(`detect:true`+common 전체 대신)으로 축소 검토. (리뷰 `docs/reviews/code-syntax-highlighting.md` 미약)
+- **[품질] 언어 자동감지 오검출** — 언어 태그 없는 짧은 코드는 highlight.js 휴리스틱이 가끔 엉뚱한 언어로 감지(QA 실측: 짧은 JS 함수→CSS). 렌더는 안 깨지고 색만 틀림(회귀 테스트로 고정됨). 거슬리면 (a) `detect:false`로 언어 태그 있는 블록만 강조 또는 (b) 생성 프롬프트가 코드펜스에 언어 태그를 넣도록 유도 검토. 지금은 수용.

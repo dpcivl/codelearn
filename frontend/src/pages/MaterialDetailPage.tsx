@@ -2,6 +2,7 @@ import { Link, useParams } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkCjkFriendly from 'remark-cjk-friendly';
+import rehypeHighlight from 'rehype-highlight';
 import { ErrorState, LoadingState } from '../components/RequestState';
 import { getMaterial } from '../api/materials';
 import { useFetch } from '../hooks/useFetch';
@@ -53,7 +54,18 @@ export function MaterialDetailPage() {
                 punctuation is otherwise not recognized by CommonMark's strict flanking
                 rule and falls back to showing literal "**" (found in real usage, see
                 design doc week6-material-display.md §CJK 강조). */}
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkCjkFriendly]}>{data.content}</ReactMarkdown>
+            {/* rehypeHighlight runs on the parsed AST (adds `hljs`/`hljs-*` class names to
+                existing <code> token nodes) -- it does NOT parse or inject raw HTML, so it
+                cannot reopen the XSS hole that omitting rehype-raw above closes (design doc
+                docs/design/code-syntax-highlighting.md). detect:true also highlights fenced
+                blocks with no language tag; ignoreMissing:true renders unsupported/unknown
+                language tags as plain text instead of throwing. */}
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm, remarkCjkFriendly]}
+              rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }]]}
+            >
+              {data.content}
+            </ReactMarkdown>
           </div>
         </>
       )}
