@@ -5,7 +5,11 @@ on:
   pull_request:
 
 jobs:
-  build:
+  # Backend test gate -- deliberately untouched by the Week 6 frontend addition (design
+  # doc week6-frontend-react.md §②-3-B/⑧ risk table): no Node setup here, `./gradlew
+  # test` only. This is the job CLAUDE.md's "./gradlew test는 유일한 검증 루프" hard rule
+  # refers to, and it must stay green independent of the frontend build succeeding.
+  backend:
     # GitHub-hosted ubuntu runners ship a working Docker daemon, which the
     # Testcontainers pgvector test requires. A self-hosted runner would need
     # Docker provisioned separately.
@@ -22,5 +26,42 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build and test
-        run: ./gradlew build
+      - name: Run backend tests
+        run: ./gradlew test
+
+  # Frontend tests + full packaging build (jar with the React bundle embedded) -- a
+  # separate job so a frontend-side failure never masks/blocks the `backend` job's
+  # pass/fail signal (design doc §④ risk table). `./gradlew test` is NOT re-run here
+  # (already covered by `backend`) -- `bootJar` alone proves the `buildFrontend`
+  # Gradle/npm integration (design §②-3-B) still produces a runnable jar.
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Build jar (with frontend bundle)
+        run: ./gradlew bootJar

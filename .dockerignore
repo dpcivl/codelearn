@@ -13,6 +13,19 @@ out/
 
 docs/
 
+# Week 6: frontend/'s own local build artifacts. Critical (not just "keep context
+# small") -- without this, the `frontend-build` stage's `COPY frontend/ ./` (which runs
+# AFTER that stage's own `npm ci`) would layer a host-platform `node_modules` (e.g.
+# macOS arm64 esbuild binaries) on top of the container's freshly-installed Linux one,
+# silently mixing platform-specific optional-dependency binaries into the image. Found
+# and fixed during implementation (design doc week6-frontend-react.md manual
+# verification log) -- caught by inspecting the built image's `frontend/node_modules`
+# size, not by a build failure (the container's own Linux binaries happened to still
+# resolve correctly, so this was a latent risk, not an observed break).
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+
 # Local-dev-only compose file and any real/local config -- never belongs in an image.
 docker-compose.yml
 docker-compose.prod.yml

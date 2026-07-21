@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -229,6 +230,60 @@ class RepositoryControllerTest {
 
         mockMvc.perform(get("/repositories/999"))
                 .andExpect(status().isNotFound());
+    }
+
+    // --- Week 6 minimal-UI: GET /repositories (list) ---
+
+    @Test
+    void listReturns200WithAnEmptyArrayWhenNoRepositoriesExist() throws Exception {
+        when(repositoryRepository.findAll()).thenReturn(java.util.List.of());
+
+        mockMvc.perform(get("/repositories"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").isArray())
+                .andExpect(jsonPath("$").isEmpty());
+    }
+
+    @Test
+    void listReturnsEveryRepositoryWithItsFieldsMapped() throws Exception {
+        Repository first = repositoryWithId(1L, "octocat/hello-world", RepositoryStatus.READY,
+                OffsetDateTime.parse("2026-01-01T00:00:00Z"));
+        Repository second = repositoryWithId(2L, "my-repo", RepositoryStatus.INDEXING, null);
+        when(repositoryRepository.findAll()).thenReturn(java.util.List.of(first, second));
+
+        mockMvc.perform(get("/repositories"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(1))
+                .andExpect(jsonPath("$[0].identifier").value("octocat/hello-world"))
+                .andExpect(jsonPath("$[0].status").value("READY"))
+                .andExpect(jsonPath("$[0].lastIndexedAt").exists())
+                .andExpect(jsonPath("$[1].id").value(2))
+                .andExpect(jsonPath("$[1].status").value("INDEXING"))
+                .andExpect(jsonPath("$[1].lastIndexedAt").doesNotExist());
+    }
+
+    // --- Week 6: React frontend served alongside the REST layer ---
+
+    @Test
+    void staticIndexPageIsServedAt200WhenTheFrontendHasBeenBuilt() throws Exception {
+        // The React build output (frontend/dist -> build/frontend-dist ->
+        // classpath:/static/, see build.gradle.kts's "Week 6" section) is produced by
+        // the `buildFrontend` task, which is deliberately NOT wired into `test`'s
+        // dependency graph (CLAUDE.md hard rule: `./gradlew test` must stay green with
+        // no Node installed -- design doc week6-frontend-react.md §②-3-B). So this
+        // assertion only runs when that build output happens to already be present on
+        // the classpath (e.g. a prior `./gradlew bootJar`/`build` in the same
+        // workspace); otherwise it skips rather than failing, since "index.html
+        // missing" is the *expected* state of a fresh, Node-less `./gradlew test` run.
+        // Response body content is intentionally not asserted (design §⑥ "React 빌드
+        // 산출물 내용에 의존하지 않게").
+        Assumptions.assumeTrue(getClass().getClassLoader().getResource("static/index.html") != null,
+                "React build output not present on the classpath (buildFrontend was not run) -- skipping");
+
+        mockMvc.perform(get("/index.html"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_HTML));
     }
 
     // --- Week 5 §0: sourceType=LOCAL security hardening ---

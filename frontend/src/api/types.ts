@@ -1,0 +1,98 @@
+// Mirrors the REST DTOs in `com.codelearn.web.dto` field-for-field (design doc
+// week6-frontend-react.md §②-1 "REST DTO를 프론트에서 타입으로 따라가면 필드명 오타 같은
+// 소비 버그를 빌드 타임에 잡는다"). Do not add fields the backend does not actually send --
+// these types exist to catch drift, not to speculatively describe a bigger API.
+
+export type RepositoryStatus = 'PENDING' | 'INDEXING' | 'READY' | 'FAILED';
+
+/** `web.dto.RepositoryResponse`. */
+export interface RepositoryResponse {
+  id: number;
+  identifier: string;
+  status: RepositoryStatus;
+  lastIndexedAt: string | null;
+}
+
+/** `web.dto.RepositoryCreateRequest`. */
+export interface RepositoryCreateRequest {
+  identifier?: string;
+  sourceType: 'GIT' | 'LOCAL';
+  location: string;
+}
+
+/** `web.dto.MaterialSummaryResponse` (list item -- no `content`, design §②-4). */
+export interface MaterialSummaryResponse {
+  id: number;
+  section: string;
+  materialType: string | null;
+  createdAt: string;
+}
+
+/** `web.dto.MaterialResponse` (single-material detail, includes `content`). */
+export interface MaterialResponse {
+  id: number;
+  section: string;
+  materialType: string | null;
+  content: string;
+  model: string;
+  createdAt: string;
+}
+
+/** `web.dto.MaterialGenerateRequest`. */
+export interface MaterialGenerateRequest {
+  section: string;
+  materialType?: string;
+}
+
+// BigDecimal fields (design doc §②-4 note): Jackson serializes java.math.BigDecimal as a
+// plain JSON number by default, but the exact decimal-place count is not a frontend
+// contract worth hardcoding -- typed as `number | string | null` and always run through
+// `formatUsd` (api/cost.ts) rather than interpolated directly.
+type UsdAmount = number | string | null;
+
+/** `web.dto.PurposeCostItem`. */
+export interface PurposeCostItem {
+  purpose: string;
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: UsdAmount;
+}
+
+/** `web.dto.ModelCostItem`. */
+export interface ModelCostItem {
+  model: string;
+  calls: number;
+  costUsd: UsdAmount;
+}
+
+/** `web.dto.CostBucket`. */
+export interface CostBucket {
+  purposes: string[];
+  calls: number;
+  costUsd: UsdAmount;
+}
+
+/**
+ * `web.dto.CostReportResponse`. `BigDecimal` fields are serialized as JSON numbers by
+ * Jackson but consumed here as `string | number` and formatted defensively (see
+ * `formatUsd` in `api/cost.ts`) -- never assume a fixed decimal-place count.
+ */
+export interface CostReportResponse {
+  repositoryId: number | null;
+  repositoryCount: number | null;
+  totalCalls: number;
+  totalEstimatedCostUsd: UsdAmount;
+  unpricedCallCount: number;
+  byPurpose: PurposeCostItem[];
+  byModel: ModelCostItem[];
+  indexing: CostBucket;
+  generation: CostBucket;
+  materialCount: number;
+  avgGenerationCostPerMaterialUsd: UsdAmount;
+}
+
+/** Shape of `web.ApiExceptionHandler`'s `Map.of("error", ...)` bodies. */
+export interface ApiErrorBody {
+  error: string;
+}

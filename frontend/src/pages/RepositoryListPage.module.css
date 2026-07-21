@@ -1,0 +1,107 @@
+.toolbar {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.actionButton {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 0.4rem 0.85rem;
+  color: var(--color-text);
+}
+
+.primaryButton {
+  background: var(--color-accent);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius);
+  padding: 0.4rem 0.85rem;
+  color: white;
+  font-weight: 600;
+}
+
+.primaryButton:hover {
+  background: var(--color-accent-hover);
+}
+
+.form {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  padding: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.formRow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-bottom: 0.75rem;
+}
+
+.formRow input,
+.formRow select {
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.formActions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.row {
+  cursor: pointer;
+}
+
+.row:hover {
+  background: var(--color-warning-bg);
+}
+
+.identifierCell {
+  color: var(--color-accent);
+}
+
+.mutedCell {
+  color: var(--color-text-muted);
+}
+
+/* Responsive: collapse the table into stacked cards on narrow screens (design doc §②-4
+   "표를 좁은 화면에서 카드형으로 접는 수준"). */
+@media (max-width: 600px) {
+  table,
+  thead,
+  tbody,
+  th,
+  td,
+  tr {
+    display: block;
+  }
+
+  thead {
+    display: none;
+  }
+
+  tbody tr {
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius);
+    margin-bottom: 0.6rem;
+    padding: 0.5rem 0.75rem;
+  }
+
+  tbody td {
+    border: none;
+    padding: 0.25rem 0;
+  }
+
+  tbody td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.75rem;
+    color: var(--color-text-muted);
+  }
+}

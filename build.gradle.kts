@@ -52,3 +52,81 @@ dependencies {
 tasks.withType<Test> {
     useJUnitPlatform()
 }
+
+// --- Week 6: React frontend (Vite) build integration ------------------------------
+//
+// Design doc week6-frontend-react.md §②-3-B. HARD RULE this section exists to protect:
+// `./gradlew test` must stay green on a machine with no Node installed. So none of the
+// tasks below are wired into `test`'s dependency graph -- only into `bootJar`
+// (packaging), which is a separate concern ("build a runnable jar") from "run the test
+// suite". `sourceSets.main.resources.srcDir(...)` below only *declares a directory
+// path*; it does not itself create a task dependency, so `processResources`/`test` can
+// still run against an empty/missing `build/frontend-dist` with no failure -- verified
+// via `./gradlew test --dry-run` during implementation (no npm/node task appears in the
+// graph).
+val frontendDir = file("frontend")
+
+// `-PskipFrontendNpm` (set by the Dockerfile's `frontend-build` stage, which already
+// produced `frontend/dist` itself) skips re-invoking npm here entirely -- the JDK-only
+// Docker build stage has no Node available anyway.
+val skipFrontendNpm = project.hasProperty("skipFrontendNpm")
+
+val npmInstall = tasks.register<Exec>("npmInstall") {
+    onlyIf { !skipFrontendNpm }
+    workingDir = frontendDir
+    commandLine("npm", "ci")
+    inputs.file(frontendDir.resolve("package-lock.json"))
+    outputs.dir(frontendDir.resolve("node_modules"))
+}
+
+val npmRunBuild = tasks.register<Exec>("npmRunBuild") {
+    onlyIf { !skipFrontendNpm }
+    dependsOn(npmInstall)
+    workingDir = frontendDir
+    commandLine("npm", "run", "build")
+    inputs.dir(frontendDir.resolve("src"))
+    inputs.file(frontendDir.resolve("index.html"))
+    inputs.file(frontendDir.resolve("vite.config.ts"))
+    inputs.file(frontendDir.resolve("tsconfig.json"))
+    outputs.dir(frontendDir.resolve("dist"))
+}
+
+// The task `bootJar` actually depends on. Copies the Vite build output into
+// `build/frontend-dist/static` -- the `static/` nesting matters: Spring Boot's static
+// resource handler only serves classpath:/static|public|resources|META-INF/resources,
+// literally by that directory name (a plain `frontend-dist/index.html` with no `static/`
+// wrapper would land at the classpath *root* and never be served -- caught during
+// implementation via a real `./gradlew bootJar` + `curl localhost:8080/` smoke check,
+// see ⑥ manual verification log).
+tasks.register<Copy>("buildFrontend") {
+    onlyIf { !skipFrontendNpm }
+    dependsOn(npmRunBuild)
+    from(frontendDir.resolve("dist"))
+    into(layout.buildDirectory.dir("frontend-dist/static"))
+}
+
+sourceSets {
+    main {
+        resources {
+            srcDir(layout.buildDirectory.dir("frontend-dist"))
+        }
+    }
+}
+
+// `mustRunAfter` (ordering only), NOT `dependsOn` -- this fixes Gradle's "implicit
+// dependency" validation warning (both tasks touch build/frontend-dist) WITHOUT pulling
+// buildFrontend into every task that happens to consume main's resources (which would
+// include `test`, breaking the Node-independence hard rule above). Only `bootJar`
+// itself gets the real `dependsOn`.
+// IMPORTANT: this ordering constraint means `processResources`/`jar` run standalone (e.g.
+// `./gradlew jar` or `./gradlew processResources` alone) will NOT trigger `buildFrontend`
+// -- packaging with the frontend bundle included must always go through `bootJar` (or
+// `build`, which depends on it). Running `jar`/`processResources` in isolation can copy a
+// stale or missing `build/frontend-dist` into the output.
+tasks.named("processResources") {
+    mustRunAfter("buildFrontend")
+}
+
+tasks.named("bootJar") {
+    dependsOn("buildFrontend")
+}

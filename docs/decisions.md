@@ -44,3 +44,50 @@ CLAUDE.md §7이 예고한 문서, Week 6에서 처음 생성한다(design doc w
 - `GET /reports/cost` — 전체(모든 레포 합산).
 - `GET /repositories/{id}/cost` — 레포 하나로 스코프(존재하지 않으면 404).
 - 공통 응답: `CostReportResponse`(`repositoryId`, `repositoryCount`, `totalCalls`, `totalEstimatedCostUsd`, `unpricedCallCount`, `byPurpose`, `byModel`, `indexing`, `generation`, `materialCount`, `avgGenerationCostPerMaterialUsd`) — 신규 LLM 호출 0, 순수 DB 집계(design doc `docs/design/week6-cost-report.md` 전문 참고).
+
+## Week 6 — UI 방향을 정적 HTML → React SPA로 뒤집은 이유
+
+### 처음 결정 (Week 1, CLAUDE.md §1 Non-goal)
+
+프로젝트 초기부터 "화려한 UI → 최소 REST + 텍스트 확인만"을 명시적 non-goal로 못박았다. 근거:
+이 프로젝트의 핵심 증명 대상은 "레포 인덱싱→요약→RAG 생성"이라는 백엔드 파이프라인이지 프론트엔드
+숙련도가 아니고, v0 단계에서 프레임워크·빌드 도구·상태관리를 얹으면 오버엔지니어링(핵심 규칙:
+"세로 슬라이스 하나만, Phase 순서를 건너뛰지 말 것")과 정면 충돌할 위험이 컸다. 그래서 Week 6은
+`week6-minimal-ui.md`(정적 HTML + `fetch()` 바닐라 JS, 신규 의존성 0)로 먼저 설계됐다.
+
+### 뒤집은 이유
+
+사용자가 Week 6 진행 중 이 결정을 의식적으로 재검토·번복했다: 정적 HTML/바닐라 JS로도 기능은
+충족되지만, 화면이 5개(목록/등록/상세/자료상세/비용)로 늘고 상태(로딩/에러/폴링)가 얽히기
+시작하면 바닐라 JS의 DOM 조작 코드가 오히려 React 컴포넌트 트리보다 읽기 어려워지는 지점을
+넘어섰다는 판단, 그리고 실제 배포된 서비스로서의 완성도(면접·포트폴리오 서사에도 유리)를 위해
+"진짜 프레임워크 기반 UI"로 가치가 이동했다. 핵심은 **"화려한 UI 금지"라는 non-goal 자체를
+지운 게 아니라, "화려함"의 기준선을 유지한 채(디자인 시스템·인증·i18n·SSR은 여전히 non-goal)
+구현 수단만 업그레이드한 것** — `docs/design/week6-frontend-react.md` §①이 이 구분을 명시.
+
+### 왜 이 타이밍에 번복이 저렴했는가
+
+Week 1~5의 세로 슬라이스가 이미 REST API(`RepositoryController`/`MaterialController`/
+`CostReportController`)로 완결돼 있었기 때문에, UI 레이어 교체가 **백엔드 코드를 한 줄도 건드리지
+않는** 순수 프레젠테이션 계층 교체로 끝났다(신규 REST 엔드포인트 0개, `GET /repositories`는 이미
+정적 UI 설계 때 추가되어 그대로 재사용). "인덱싱은 한 번만, 요청마다 레포를 다시 분석하지 않는다"는
+아키텍처 불변식과 마찬가지로, REST API를 프론트엔드 구현 방식과 분리해 둔 설계가 이런 늦은 방향
+전환의 비용을 낮췄다 — 계층을 분리해두면 상위 계층(UI)의 선택은 나중에 바꿔도 싸다는 걸 보여주는
+사례.
+
+### 무엇이 non-goal로 남았는가
+
+`docs/design/week6-frontend-react.md` §①: 인증/로그인, 페이지네이션, 실시간 WebSocket/SSE, i18n,
+다크모드 "전용" 토글(라이트/다크는 `prefers-color-scheme` CSS로만 대응, 별도 상태·토글 UI는
+없음), 디자인 시스템/컴포넌트 라이브러리(MUI 등), 서버사이드 렌더링(Next.js) — "React를 썼다"가
+"UI 스코프를 넓혀도 된다"는 뜻이 아니라는 걸 설계 문서에 재확인해 둔 것도 이번 결정의 일부.
+
+## Week 6 — 크레딧 BM(수익화)은 Phase 2로 park
+
+사용자가 크레딧 충전 기반 수익화(요청당 실변동비 pass-through)를 제안했으나, 지금 착수하지 않고
+`docs/backlog.md`의 Phase 2 항목으로만 기록하기로 결정했다(2026-07-21). 이유: 계측 인프라
+(`llm_call_log.estimated_cost`, `GET /reports/cost`)는 이미 갖춰져 있지만, 결제를 붙이려면
+인증/멀티유저(Phase 1)가 먼저 있어야 "누구의 크레딧인지"가 성립하고, 그 외에도 PG 연동·크레딧
+원장 reserve→settle·가격/마진·환불정책까지 완전히 별개의 설계 축이 필요하다. v0 로드맵
+(UI→배포→포트폴리오 완성)을 먼저 끝내고, 수익화는 실제 수요가 확인된 뒤 재검토한다 — 지금은
+설계·기록만 남겨 나중에 착수 비용을 낮춰두는 선에서 멈춘다.
