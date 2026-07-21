@@ -136,6 +136,154 @@ class HaikuSummaryClientTest {
         server.verify();
     }
 
+    // --- Gap-closing tests added by agent-a-coder: same defensive-parsing hardening as
+    // SonnetGenerationClient (docs/backlog.md's "apply the same fix to the Haiku indexing
+    // clients" entry) -- content[0] is no longer assumed to be the text block. ---
+
+    @Test
+    void extractsOnlyTextBlocksWhenAnEarlierBlockHasNullText() {
+        // Regression test mirroring SonnetGenerationClientTest
+        // #extractsOnlyTextBlocksWhenAnEarlierBlockHasNullText: a real response mixing a
+        // type="text"/text=null block and a "thinking" block ahead of the real answer must
+        // not NPE, and must skip straight to the usable text.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-3-5-haiku-20241022",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"},
+                            {"type": "text", "text": "Entry point that starts the app."}
+                          ],
+                          "usage": {"input_tokens": 123, "output_tokens": 17}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuSummaryClient client = new HaikuSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeFile("Main.java", "java", "public class Main {}");
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("Entry point that starts the app.");
+        assertThat(result.inputTokens()).isEqualTo(123);
+        assertThat(result.outputTokens()).isEqualTo(17);
+    }
+
+    @Test
+    void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
+        // All blocks present but none usable as text (null text / non-"text" type) -- must
+        // surface as a clear IllegalStateException, never an NPE.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-3-5-haiku-20241022",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"}
+                          ],
+                          "usage": {"input_tokens": 123, "output_tokens": 17}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuSummaryClient client = new HaikuSummaryClient(builder, properties);
+
+        assertThatThrownBy(() -> client.summarizeFile("Main.java", "java", "public class Main {}"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("no usable text content")
+                .hasMessageContaining("Main.java");
+        server.verify();
+    }
+
+    // --- Gap-closing tests added by qa-tester (Week 6 null-text hardening audit): the two
+    // agent-a tests above only ever produce exactly one usable text block (preceded by junk
+    // blocks), so the "multiple real text blocks" and "blank vs. null" corners of the filter
+    // were never actually exercised. ---
+
+    @Test
+    void multipleTextBlocksAreConcatenatedInArrayOrderNotJustTheFirstUsableOne() {
+        // Boundary case the two agent-a tests never hit: TWO usable text blocks, not one.
+        // Collectors.joining() with no separator means block order in the array directly
+        // determines the final string -- if the filter/stream ever reordered or deduped,
+        // this would catch it.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-3-5-haiku-20241022",
+                          "content": [
+                            {"type": "text", "text": "Part one. "},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"},
+                            {"type": "text", "text": "Part two."}
+                          ],
+                          "usage": {"input_tokens": 10, "output_tokens": 5}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuSummaryClient client = new HaikuSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeFile("Main.java", "java", "public class Main {}");
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("Part one. Part two.");
+    }
+
+    @Test
+    void onlyEmptyStringTextBlockIsAcceptedNotRejectedAsMissingText() {
+        // Distinguishes the filter's null-check (block.text() != null) from a blank-check:
+        // an explicit "" is a genuinely different JSON value than a missing/null text field,
+        // and must still count as a "usable" block (textBlocks list is non-empty), unlike
+        // the all-null-or-non-text case which throws.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {"model": "claude-3-5-haiku-20241022", "content": [{"type": "text", "text": ""}], "usage": {"input_tokens": 5, "output_tokens": 0}}
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuSummaryClient client = new HaikuSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeFile("Main.java", "java", "public class Main {}");
+
+        server.verify();
+        assertThat(result.summaryText()).isEmpty();
+    }
+
+    @Test
+    void unexpectedBlockTypeLikeToolUseIsIgnoredJustLikeThinking() {
+        // The filter is type=="text", not "type != thinking" -- any non-"text" type
+        // (tool_use, redacted_thinking, server_tool_use, ...) must be skipped the same way.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-3-5-haiku-20241022",
+                          "content": [
+                            {"type": "tool_use", "id": "toolu_1", "name": "some_tool", "input": {}},
+                            {"type": "text", "text": "Answer despite an unrelated tool_use block."}
+                          ],
+                          "usage": {"input_tokens": 10, "output_tokens": 5}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuSummaryClient client = new HaikuSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeFile("Main.java", "java", "public class Main {}");
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("Answer despite an unrelated tool_use block.");
+    }
+
     private static AnthropicProperties baseProperties() {
         AnthropicProperties properties = new AnthropicProperties();
         properties.setApiKey("test-key");

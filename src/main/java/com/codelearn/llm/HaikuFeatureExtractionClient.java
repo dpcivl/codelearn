@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -112,7 +113,28 @@ public class HaikuFeatureExtractionClient implements FeatureExtractionClient {
         if (response == null || response.content() == null || response.content().isEmpty()) {
             throw new IllegalStateException("Anthropic API returned no content for: " + repositoryIdentifier);
         }
-        String rawText = response.content().get(0).text().strip();
+        // Defensive parsing (same fix as SonnetGenerationClient, found in production there):
+        // `content` is not guaranteed to contain only plain-text blocks (e.g. a "thinking"
+        // block ahead of the final text block), so filter to type=="text" && text!=null
+        // before concatenating, preserving array order, instead of assuming block [0] is text.
+        // Unlike parseFeatures' own JSON-parse failures below (deliberately non-fatal, see its
+        // Javadoc), a total absence of usable text is treated the same as "no content" above:
+        // there is nothing to even attempt parsing, so it throws rather than returning empty.
+        // Emptiness is checked on the filtered block list (not the joined-and-stripped string),
+        // matching the other two Haiku clients: a whitespace-only text block still reaches
+        // parseFeatures (which already treats "no JSON array found" as non-fatal empty list).
+        List<ContentBlock> textBlocks = response.content().stream()
+                .filter(block -> "text".equals(block.type()) && block.text() != null)
+                .toList();
+        if (textBlocks.isEmpty()) {
+            throw new IllegalStateException(
+                    "Anthropic API returned no usable text content for: " + repositoryIdentifier + " (content had "
+                            + response.content().size() + " block(s), none of type \"text\" with non-null text)");
+        }
+        String rawText = textBlocks.stream()
+                .map(ContentBlock::text)
+                .collect(Collectors.joining())
+                .strip();
         Integer inputTokens = response.usage() != null ? response.usage().inputTokens() : null;
         Integer outputTokens = response.usage() != null ? response.usage().outputTokens() : null;
 
