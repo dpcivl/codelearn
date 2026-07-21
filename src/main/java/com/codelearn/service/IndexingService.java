@@ -317,6 +317,16 @@ public class IndexingService {
                 }
                 // Slow external call — deliberately outside any @Transactional scope (R9).
                 SummaryResult result = hierarchicalSummaryClient.summarizeModule(modulePath, childSummaries);
+                if (result.summaryText() == null || result.summaryText().isBlank()) {
+                    // Mirrors processFile's blank-summary guard above (backlog "모듈/레포 요약
+                    // 공백 미검증" item, discovered in indexing-failure-cost-accounting.md
+                    // §③-4): a blank module summary must never be persisted over an existing
+                    // one, since W3's RAG search and the repo-summary pass below both treat any
+                    // stored module_summary row as real content.
+                    throw new LlmUpstreamException(
+                            "Module summarization returned a blank summary for module: " + modulePath,
+                            "MODULE_SUMMARY_FAILED", result.model(), result.inputTokens(), result.outputTokens());
+                }
                 hierarchicalSummaryIndexWriter.writeModuleSummary(repository, modulePath, result);
             } catch (Exception moduleFailure) {
                 // Week 6 (design doc indexing-failure-cost-accounting.md §②E) -- see the
@@ -359,6 +369,16 @@ public class IndexingService {
             // Slow external call — deliberately outside any @Transactional scope (R9).
             SummaryResult result =
                     hierarchicalSummaryClient.summarizeRepository(repository.getIdentifier(), texts);
+            if (result.summaryText() == null || result.summaryText().isBlank()) {
+                // Mirrors processFile's blank-summary guard (backlog "모듈/레포 요약 공백 미검증"
+                // item): a blank repo summary must never be persisted, and must never reach
+                // extractAndWriteFeatures below (feature extraction on an empty summary would
+                // be a wasted Haiku call over nothing).
+                throw new LlmUpstreamException(
+                        "Repository summarization returned a blank summary for repository: "
+                                + repository.getIdentifier(),
+                        "REPO_SUMMARY_FAILED", result.model(), result.inputTokens(), result.outputTokens());
+            }
             hierarchicalSummaryIndexWriter.writeRepositorySummary(repository, result);
             // Week 6: only reached once the repository summary write above has actually
             // succeeded (design §②C) -- the feature extraction input is that same fresh
