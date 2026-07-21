@@ -205,6 +205,38 @@ class SonnetGenerationClientTest {
     }
 
     @Test
+    void concatenatesMultipleTextBlocksInResponseOrder() {
+        // A response may split the answer across several text blocks (with non-text blocks
+        // interleaved). The fix filters to text blocks and joins them with no separator, so
+        // the pieces must come back concatenated in original block order -- verifying the
+        // joining step, not just the single-surviving-block case above.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-sonnet-5-test",
+                          "content": [
+                            {"type": "text", "text": "First part. "},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"},
+                            {"type": "text", "text": "Second part."}
+                          ],
+                          "usage": {"input_tokens": 10, "output_tokens": 20}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        SonnetGenerationClient client = new SonnetGenerationClient(builder, properties);
+
+        GenerationResult result = client.generate("system", "cacheable", "user");
+
+        server.verify();
+        assertThat(result.content()).isEqualTo("First part. Second part.");
+        assertThat(result.inputTokens()).isEqualTo(10);
+        assertThat(result.outputTokens()).isEqualTo(20);
+    }
+
+    @Test
     void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
         // All blocks present but none usable as text (null text / non-"text" type) -- must
         // surface as a clear IllegalStateException (same failure pattern as the empty-array

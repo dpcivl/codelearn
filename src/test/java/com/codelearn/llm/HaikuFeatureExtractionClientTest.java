@@ -396,6 +396,156 @@ class HaikuFeatureExtractionClientTest {
         assertThat(result.features()).containsExactly(new ExtractedFeature("X", "See [docs] for more"));
     }
 
+    // --- Gap-closing tests added by agent-a-coder: same defensive-parsing hardening as
+    // SonnetGenerationClient (docs/backlog.md's "apply the same fix to the Haiku indexing
+    // clients" entry) -- content[0] is no longer assumed to be the text block. Here the
+    // filtered-and-joined text is what parseFeatures() then runs its JSON extraction on. ---
+
+    @Test
+    void extractsOnlyTextBlocksWhenAnEarlierBlockHasNullTextThenParsesTheJsonArray() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"},
+                            {"type": "text", "text": "[{\\"label\\": \\"X\\", \\"description\\": \\"Y\\"}]"}
+                          ],
+                          "usage": {"input_tokens": 5, "output_tokens": 5}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuFeatureExtractionClient client =
+                new HaikuFeatureExtractionClient(builder, properties, new ObjectMapper());
+
+        FeatureExtractionResult result = client.extractFeatures("r", "summary", List.of("module"));
+
+        server.verify();
+        assertThat(result.features()).containsExactly(new ExtractedFeature("X", "Y"));
+        assertThat(result.inputTokens()).isEqualTo(5);
+        assertThat(result.outputTokens()).isEqualTo(5);
+    }
+
+    @Test
+    void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"}
+                          ],
+                          "usage": {"input_tokens": 5, "output_tokens": 5}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuFeatureExtractionClient client =
+                new HaikuFeatureExtractionClient(builder, properties, new ObjectMapper());
+
+        assertThatThrownBy(() -> client.extractFeatures("r", "summary", List.of("module")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("no usable text content")
+                .hasMessageContaining("r");
+        server.verify();
+    }
+
+    // --- Gap-closing tests added by qa-tester (Week 6 null-text hardening audit): the two
+    // agent-a tests above only ever produce exactly one usable text block, so the case that
+    // matters most for THIS client specifically -- a JSON array split across multiple text
+    // blocks, which only becomes parseable after concatenation -- was never exercised. ---
+
+    @Test
+    void multipleTextBlocksAreConcatenatedBeforeJsonParsingSoASplitJsonArrayStillParses() {
+        // Neither half is valid JSON on its own -- only the join produces a parseable array.
+        // This is the sharpest possible regression test for "concatenate before parsing" in
+        // this client, since HaikuSummaryClient/HaikuHierarchicalSummaryClient have no
+        // downstream parse step where block-splitting could silently corrupt the result.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "text", "text": "[{\\"label\\": \\"X\\", \\"desc"},
+                            {"type": "text", "text": "ription\\": \\"Y\\"}]"}
+                          ],
+                          "usage": {"input_tokens": 5, "output_tokens": 5}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuFeatureExtractionClient client =
+                new HaikuFeatureExtractionClient(builder, properties, new ObjectMapper());
+
+        FeatureExtractionResult result = client.extractFeatures("r", "summary", List.of("module"));
+
+        server.verify();
+        assertThat(result.features()).containsExactly(new ExtractedFeature("X", "Y"));
+    }
+
+    @Test
+    void whitespaceOnlyTextBlockResultsInEmptyFeatureListNotAnExceptionUnlikeContentArrayEmpty() {
+        // Cross-client consistency + a client-specific interaction (audit item 3): the
+        // null-text hardening's emptiness check is lenient here too (a present-but-blank
+        // text block is not "no usable text"), but downstream parseFeatures() then treats
+        // the blank text as "no JSON array found" -- an already-existing non-fatal path
+        // (extractFeaturesReturnsEmptyListWhenTheResponseIsNotJsonAtAllInsteadOfThrowing) --
+        // so the end-to-end result must be an empty list, not a thrown exception, and usage
+        // must still be captured.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {"model": "claude-haiku-4-5-test", "content": [{"type": "text", "text": "   "}], "usage": {"input_tokens": 3, "output_tokens": 1}}
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuFeatureExtractionClient client =
+                new HaikuFeatureExtractionClient(builder, properties, new ObjectMapper());
+
+        FeatureExtractionResult result = client.extractFeatures("r", "summary", List.of("module"));
+
+        server.verify();
+        assertThat(result.features()).isEmpty();
+        assertThat(result.inputTokens()).isEqualTo(3);
+        assertThat(result.outputTokens()).isEqualTo(1);
+    }
+
+    @Test
+    void unexpectedBlockTypeLikeToolUseIsIgnoredThenTheRemainingTextStillParsesAsJson() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "tool_use", "id": "toolu_1", "name": "some_tool", "input": {}},
+                            {"type": "text", "text": "[{\\"label\\": \\"X\\", \\"description\\": \\"Y\\"}]"}
+                          ],
+                          "usage": {"input_tokens": 5, "output_tokens": 5}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuFeatureExtractionClient client =
+                new HaikuFeatureExtractionClient(builder, properties, new ObjectMapper());
+
+        FeatureExtractionResult result = client.extractFeatures("r", "summary", List.of("module"));
+
+        server.verify();
+        assertThat(result.features()).containsExactly(new ExtractedFeature("X", "Y"));
+    }
+
     private static AnthropicProperties baseProperties() {
         AnthropicProperties properties = new AnthropicProperties();
         properties.setApiKey("test-key");

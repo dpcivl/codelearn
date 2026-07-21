@@ -184,6 +184,170 @@ class HaikuHierarchicalSummaryClientTest {
         server.verify();
     }
 
+    // --- Gap-closing tests added by agent-a-coder: same defensive-parsing hardening as
+    // SonnetGenerationClient (docs/backlog.md's "apply the same fix to the Haiku indexing
+    // clients" entry) -- content[0] is no longer assumed to be the text block. Exercised via
+    // summarizeModule; call(...) is shared with summarizeRepository so both paths are covered. ---
+
+    @Test
+    void extractsOnlyTextBlocksWhenAnEarlierBlockHasNullText() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"},
+                            {"type": "text", "text": "This module maps and persists entities."}
+                          ],
+                          "usage": {"input_tokens": 55, "output_tokens": 12}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeModule("m", List.of("x"));
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("This module maps and persists entities.");
+        assertThat(result.inputTokens()).isEqualTo(55);
+        assertThat(result.outputTokens()).isEqualTo(12);
+    }
+
+    @Test
+    void throwsIllegalStateWhenNoBlockHasUsableTextContent() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"}
+                          ],
+                          "usage": {"input_tokens": 55, "output_tokens": 12}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        assertThatThrownBy(() -> client.summarizeModule("m", List.of("x")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("no usable text content")
+                .hasMessageContaining("m");
+        server.verify();
+    }
+
+    // --- Gap-closing tests added by qa-tester (Week 6 null-text hardening audit): the two
+    // agent-a tests above (and every pre-existing test) only ever exercise the shared call()
+    // helper via summarizeModule with exactly one usable text block -- the repository path,
+    // multi-block concatenation, and blank-text leniency were never directly pinned here. ---
+
+    @Test
+    void multipleTextBlocksAreConcatenatedInArrayOrderForModule() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "text", "text": "First half. "},
+                            {"type": "text", "text": "Second half."}
+                          ],
+                          "usage": {"input_tokens": 10, "output_tokens": 5}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeModule("m", List.of("x"));
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("First half. Second half.");
+    }
+
+    @Test
+    void nullTextHardeningAppliesToTheSummarizeRepositoryPathTooNotJustModule() {
+        // call() is shared, but no test before this one ever actually drove it through
+        // summarizeRepository with a junk-block-first response -- only summarizeModule did.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "text", "text": null},
+                            {"type": "thinking", "thinking": "internal reasoning, no text field"},
+                            {"type": "text", "text": "A small web service."}
+                          ],
+                          "usage": {"input_tokens": 30, "output_tokens": 8}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeRepository("octocat/hello-world", List.of("Domain layer summary."));
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("A small web service.");
+    }
+
+    @Test
+    void whitespaceOnlyTextBlockIsLenientlyAcceptedConsistentWithHaikuSummaryClient() {
+        // Cross-client consistency check (audit item 3): HaikuSummaryClientTest documents
+        // that a present-but-whitespace-only text block is stripped to "" and accepted, not
+        // rejected. This client's Javadoc claims the same "mirrors HaikuSummaryClient's
+        // pre-existing behavior" -- pin it here so a future divergence is caught.
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {"model": "claude-haiku-4-5-test", "content": [{"type": "text", "text": "   "}], "usage": {"input_tokens": 5, "output_tokens": 1}}
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeModule("m", List.of("x"));
+
+        server.verify();
+        assertThat(result.summaryText()).isEmpty();
+    }
+
+    @Test
+    void unexpectedBlockTypeLikeToolUseIsIgnoredJustLikeThinking() {
+        AnthropicProperties properties = baseProperties();
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        server.expect(requestTo("https://api.anthropic.com/v1/messages"))
+                .andRespond(withSuccess("""
+                        {
+                          "model": "claude-haiku-4-5-test",
+                          "content": [
+                            {"type": "tool_use", "id": "toolu_1", "name": "some_tool", "input": {}},
+                            {"type": "text", "text": "This module maps and persists entities."}
+                          ],
+                          "usage": {"input_tokens": 55, "output_tokens": 12}
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        HaikuHierarchicalSummaryClient client = new HaikuHierarchicalSummaryClient(builder, properties);
+
+        SummaryResult result = client.summarizeModule("m", List.of("x"));
+
+        server.verify();
+        assertThat(result.summaryText()).isEqualTo("This module maps and persists entities.");
+    }
+
     private static AnthropicProperties baseProperties() {
         AnthropicProperties properties = new AnthropicProperties();
         properties.setApiKey("test-key");

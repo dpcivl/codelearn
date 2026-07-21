@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -96,7 +97,25 @@ public class HaikuHierarchicalSummaryClient implements HierarchicalSummaryClient
         if (response == null || response.content() == null || response.content().isEmpty()) {
             throw new IllegalStateException("Anthropic API returned no content for: " + contextLabel);
         }
-        String summaryText = response.content().get(0).text().strip();
+        // Defensive parsing (same fix as SonnetGenerationClient, found in production there):
+        // `content` is not guaranteed to contain only plain-text blocks (e.g. a "thinking"
+        // block ahead of the final text block), so filter to type=="text" && text!=null
+        // before concatenating, preserving array order, instead of assuming block [0] is text.
+        // Emptiness is checked on the filtered block list, not the joined-and-stripped
+        // string, so a present-but-whitespace-only text block stays lenient (mirrors
+        // HaikuSummaryClient's pre-existing behavior) rather than starting to throw here.
+        List<ContentBlock> textBlocks = response.content().stream()
+                .filter(block -> "text".equals(block.type()) && block.text() != null)
+                .toList();
+        if (textBlocks.isEmpty()) {
+            throw new IllegalStateException(
+                    "Anthropic API returned no usable text content for: " + contextLabel + " (content had "
+                            + response.content().size() + " block(s), none of type \"text\" with non-null text)");
+        }
+        String summaryText = textBlocks.stream()
+                .map(ContentBlock::text)
+                .collect(Collectors.joining())
+                .strip();
         Integer inputTokens = response.usage() != null ? response.usage().inputTokens() : null;
         Integer outputTokens = response.usage() != null ? response.usage().outputTokens() : null;
         return new SummaryResult(summaryText, response.model(), inputTokens, outputTokens);

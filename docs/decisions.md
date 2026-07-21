@@ -114,3 +114,54 @@ batch-api-indexing.md`) **구현은 보류**하기로 결정.
 **다시 꺼낼 조건(문서에 명시):** (a) 멀티유저로 동시/반복 인덱싱 볼륨 증가, (b) 대상 레포가
 dev-blog(156파일) 규모를 크게 초과, (c) `/progress`를 배치 친화적으로 재설계할 다른 이유 발생.
 그 시점엔 설계 §②~§⑦을 그대로 구현 착수점으로 사용.
+
+---
+
+## Haiku 인덱싱 클라이언트 3개 응답 파싱 하드닝 (2026-07-21, 실사용 안정성 후속)
+
+### 배경
+`SonnetGenerationClient.generate`가 실제로 프로덕션에서 500(NPE)을 낸 픽스 — Anthropic
+`content` 배열의 첫 블록이 텍스트라고 가정(`.get(0).text().strip()`)했다가, `type != "text"`
+이거나 `text == null`인 블록이 섞인 응답에서 NPE. 그 픽스가 남긴 백로그("동일 하드닝 필요",
+`docs/backlog.md`)를 이번 슬라이스에서 처리 — 이미 승인·검증된 패턴을 그대로 옮기는 기계적
+수정이라 설계 문서 없이 이 로그로 대신한다(작업 지시 원문 기준).
+
+### 확인 결과 — 3개 다 취약, "이미 안전"한 클라이언트는 없었음
+`HaikuSummaryClient`(파일 요약)·`HaikuHierarchicalSummaryClient`(모듈/레포 요약)·
+`HaikuFeatureExtractionClient`(기능 추출) 모두 동일하게 `response.content().get(0).text()
+.strip()`을 쓰고 있었다 — 세 클래스가 같은 시점(Week 2~6)에 같은 요청/응답 셰이프를 손으로
+복붙해 만들어졌다는 점(각 클래스 Javadoc의 "rule of three" 코멘트가 이미 이 중복을 자인)을
+감안하면 자연스러운 결과.
+
+### 적용한 패턴 (Sonnet과 동일, 단 한 가지 의도적 차이)
+`content` 스트림에서 `type=="text" && text!=null`인 블록만 순서 유지로 필터링해 이어붙이고
+`.strip()` — Anthropic 응답이 `content[0]`을 "thinking" 등 비텍스트 블록으로 채우고 실제 답을
+뒤에 붙일 가능성을 방어한다.
+
+**차이점**: Sonnet은 "이어붙인 뒤 strip한 최종 문자열이 blank인가"로 빈 결과를 판정했다. 이
+방식을 그대로 옮기면 `HaikuSummaryClientTest#whitespaceOnlySummaryTextIsStrippedToEmptyString
+NotRejected`(텍스트 블록은 있으나 공백뿐인 응답을 예외 없이 빈 문자열로 통과시키는, 이미
+문서화된 기존 관대한 동작)가 깨지는 회귀가 됐을 것이다. 그래서 세 클래스 모두 **"필터링된
+블록 리스트가 비었는가"**로 판정을 바꿨다 — 텍스트 블록이 하나도 없으면(진짜 "전무") 기존
+클래스가 이미 쓰는 스타일대로 `IllegalStateException`(원인 개수 포함 메시지)을 던지고,
+텍스트 블록은 있지만 공백뿐이면 기존처럼 빈/공백 문자열을 그대로 통과시킨다(각 클래스의
+사후 처리 — `HaikuFeatureExtractionClient`의 JSON 파싱 등 — 는 그 문자열에 그대로 수행).
+
+### 비용 로깅 사각 (관찰만, 이번 범위 아님)
+세 클라이언트 모두 비용 로깅(`llm_call_log`)은 클라이언트가 아니라 호출자
+(`FileIndexWriter`/`HierarchicalSummaryIndexWriter`)가 `SummaryResult`/
+`FeatureExtractionResult`를 받은 뒤 수행한다. 즉 새로 추가한 "텍스트 블록 전무"
+`IllegalStateException` 경로는 Sonnet과 완전히 같은 사각을 가진다 — Anthropic 호출은 성공해
+과금됐지만(`response.usage()`까지 파싱 끝난 상태) 결과 객체가 만들어지지 않아 비용이 기록되지
+않는다. 지시대로 비용 기록 경로 재설계는 이번에 하지 않고 `docs/backlog.md`에 관찰만 추가.
+정상 응답 경로의 로깅(호출자가 `SummaryResult`/`FeatureExtractionResult`를 정상적으로 받는
+모든 기존 케이스)은 손대지 않아 회귀 없음.
+
+### 테스트
+세 `*ClientTest`에 각 2개씩(비텍스트/null-text 블록이 앞서고 실제 텍스트가 뒤따르는 응답에서
+올바르게 추출 / 텍스트 블록이 전무해 명확한 예외) 총 6개 추가. 실토큰 0(전부
+MockRestServiceServer). 기존 테스트 전부 포함 `./gradlew test --max-workers=1` 343 tests, 0
+failures/errors.
+
+### 신규 의존성 / 신규 LLM 호출
+없음 — 기존 3개 호출 지점의 응답 파싱만 하드닝.
