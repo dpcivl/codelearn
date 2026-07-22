@@ -183,46 +183,50 @@ class CodeChunkRepositoryTest {
         assertThat(codeChunkRepository.countByRepositoryId(repositoryB.getId())).isEqualTo(1);
     }
 
-    // --- Cost-report-failed-bucket slice: existsEmbeddedByRepositoryId (design doc
-    // cost-report-failed-bucket.md §②A) ---
+    // --- Cost-report-failed-bucket slice: GenerationService/GenerationEstimateService's
+    // "has any RAG content" prevention check (design doc cost-report-failed-bucket.md
+    // §②A) now reuses countEmbeddedByRepositoryId(id) == 0 directly instead of a separate
+    // existsEmbeddedByRepositoryId method (removed -- see docs/backlog.md "exists/count
+    // WHERE 중복 정리"). These cases pin the exact edge behavior that prevention check
+    // relies on. ---
 
     @Test
-    void existsEmbeddedByRepositoryIdIsTrueWhenAtLeastOneChunkHasAnEmbedding() {
+    void countEmbeddedByRepositoryIdIsPositiveWhenAtLeastOneChunkHasAnEmbedding() {
         Repository repository = newRepository("exists-true");
         SourceFile sourceFile = newSourceFile(repository, "Has.java");
         saveChunk(sourceFile, "embedded", axisVector(0, 1f));
 
-        assertThat(codeChunkRepository.existsEmbeddedByRepositoryId(repository.getId())).isTrue();
+        assertThat(codeChunkRepository.countEmbeddedByRepositoryId(repository.getId())).isEqualTo(1);
     }
 
     @Test
-    void existsEmbeddedByRepositoryIdIsFalseWhenChunksExistButNoneAreEmbeddedYet() {
+    void countEmbeddedByRepositoryIdIsZeroWhenChunksExistButNoneAreEmbeddedYet() {
         // The exact case the prevention check exists to catch: chunking ran (rows exist)
-        // but the embedding backfill pass has not -- must be false, not confused with
+        // but the embedding backfill pass has not -- must be zero, not confused with
         // countByRepositoryId's "any chunk row at all" semantics.
         Repository repository = newRepository("exists-false-unembedded");
         SourceFile sourceFile = newSourceFile(repository, "Pending.java");
         codeChunkRepository.save(new CodeChunk(sourceFile, "no-embedding-yet", "pending", 1, 1));
 
-        assertThat(codeChunkRepository.existsEmbeddedByRepositoryId(repository.getId())).isFalse();
+        assertThat(codeChunkRepository.countEmbeddedByRepositoryId(repository.getId())).isZero();
     }
 
     @Test
-    void existsEmbeddedByRepositoryIdIsFalseForARepositoryWithNoChunksAtAll() {
+    void countEmbeddedByRepositoryIdIsZeroForARepositoryWithNoChunksAtAll() {
         Repository repository = newRepository("exists-false-empty");
 
-        assertThat(codeChunkRepository.existsEmbeddedByRepositoryId(repository.getId())).isFalse();
+        assertThat(codeChunkRepository.countEmbeddedByRepositoryId(repository.getId())).isZero();
     }
 
     @Test
-    void existsEmbeddedByRepositoryIdDoesNotCountAnotherRepositoryEmbeddedChunk() {
+    void countEmbeddedByRepositoryIdDoesNotCountAnotherRepositoryEmbeddedChunk() {
         Repository repositoryA = newRepository("exists-isolation-a");
         Repository repositoryB = newRepository("exists-isolation-b");
         SourceFile fileB = newSourceFile(repositoryB, "Other.java");
         saveChunk(fileB, "belongs-to-b", axisVector(0, 1f));
 
-        assertThat(codeChunkRepository.existsEmbeddedByRepositoryId(repositoryA.getId())).isFalse();
-        assertThat(codeChunkRepository.existsEmbeddedByRepositoryId(repositoryB.getId())).isTrue();
+        assertThat(codeChunkRepository.countEmbeddedByRepositoryId(repositoryA.getId())).isZero();
+        assertThat(codeChunkRepository.countEmbeddedByRepositoryId(repositoryB.getId())).isEqualTo(1);
     }
 
     // --- generation-cost-estimate.md §②: findLargestEmbeddedContentLengths ---

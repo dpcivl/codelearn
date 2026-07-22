@@ -134,7 +134,7 @@
 
 ## 비용 리포트 개선(failed 버킷)에서 나온 후속 (2026-07-21) — `docs/reviews/cost-report-failed-bucket.md`
 
-- **[정리] `existsEmbeddedByRepositoryId`와 `countEmbeddedByRepositoryId` WHERE절 중복** — 두 메서드가 "임베딩이 있는 청크"라는 동일한 `WHERE c.sourceFile.repository.id = :repositoryId AND c.embedding IS NOT NULL` 조건을 갖는 사실상 중복 쿼리다. 전자는 `SELECT COUNT(c) > 0`로 boolean을 반환하지만, HQL의 이 형태는 진짜 SQL `EXISTS` short-circuit이 아니라 여전히 매칭 행 전체를 카운트한다 — 기능은 정확하고 테스트로 실증됐으나 성능상 이점은 없다. 후속 정리 후보: (a) 진짜 `SELECT CASE WHEN EXISTS(...) THEN true ELSE false END` 형태로 바꿔 실제 short-circuit을 얻거나, (b) 신규 쿼리 없이 기존 `countEmbeddedByRepositoryId(id) > 0`를 자바 쪽에서 재사용해 메서드 하나로 합친다. v0 규모에선 무해(둘 다 인덱스 커버), 리팩터 전용. (리뷰 `docs/reviews/cost-report-failed-bucket.md` §7 미약 #1)
+- ~~**[정리] `existsEmbeddedByRepositoryId`와 `countEmbeddedByRepositoryId` WHERE절 중복**~~ — **완료 (2026-07-22)**. `CodeChunkRepository.existsEmbeddedByRepositoryId` 메서드와 그 Javadoc을 삭제하고, `GenerationService`/`GenerationEstimateService`의 두 호출부를 `countEmbeddedByRepositoryId(id) == 0`로 교체해 WHERE절을 하나로 통합(위 후보 (b) 채택). `CodeChunkRepositoryTest`의 exists 4종 엣지 테스트는 `countEmbeddedByRepositoryId` 기반으로 재타겟해 커버리지 보존. 동작·HTTP 상태 불변, 신규 의존성/LLM/스키마 0.
 
 ## 배치 API 인덱싱 — 설계 완료·구현 보류 (park, 2026-07-21)
 
