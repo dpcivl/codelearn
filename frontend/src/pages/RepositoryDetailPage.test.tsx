@@ -589,7 +589,11 @@ describe('RepositoryDetailPage', () => {
 
       renderDetail();
       const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
-      expect(button).not.toBeDisabled();
+      // The generate button renders (disabled) during the initial loading pass, so
+      // findByRole can resolve before repoState.data settles to READY. Wait for it to
+      // become enabled instead of a one-shot assertion that races the fetch on slow CI
+      // (same flaky-test class as PR #19, disabled-assertion variant).
+      await waitFor(() => expect(button).not.toBeDisabled());
 
       fireEvent.change(screen.getByLabelText('section'), { target: { value: '1장 개요' } });
       return button;
@@ -745,7 +749,11 @@ describe('RepositoryDetailPage', () => {
       renderDetail();
 
       const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
-      expect(button).not.toBeDisabled();
+      // The generate button renders (disabled) during the initial loading pass, so
+      // findByRole can resolve before repoState.data settles to READY. Wait for it to
+      // become enabled instead of a one-shot assertion that races the fetch on slow CI
+      // (same flaky-test class as PR #19, disabled-assertion variant).
+      await waitFor(() => expect(button).not.toBeDisabled());
       fireEvent.change(screen.getByLabelText('section'), { target: { value: '자유 입력 주제' } });
       fireEvent.click(button);
       expect(await screen.findByText('학습자료 생성 확인')).toBeInTheDocument();
