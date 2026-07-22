@@ -6,7 +6,13 @@ import { RepositoryDetailPage } from './RepositoryDetailPage';
 import * as repositoriesApi from '../api/repositories';
 import * as materialsApi from '../api/materials';
 import * as costApi from '../api/cost';
-import type { CostReportResponse, IndexingProgressResponse, RepositoryResponse } from '../api/types';
+import * as generationEstimateApi from '../api/generationEstimate';
+import type {
+  CostReportResponse,
+  GenerationEstimateResponse,
+  IndexingProgressResponse,
+  RepositoryResponse,
+} from '../api/types';
 
 // Gap-closing tests (qa-tester, Week 6 audit). This page had NO test file at all before
 // this audit, despite being the one screen that actually contains the design's riskiest
@@ -43,6 +49,15 @@ function repo(status: RepositoryResponse['status'], overrides: Partial<Repositor
   return { id: 7, identifier: 'octocat/hello-world', status, lastIndexedAt: null, errorMessage: null, ...overrides };
 }
 
+const readyEstimate: GenerationEstimateResponse = {
+  repositoryId: 7,
+  model: 'claude-sonnet-5',
+  topK: 8,
+  maxInputTokens: 4200,
+  maxOutputTokens: 8000,
+  maxEstimatedCostUsd: 0.1326,
+};
+
 function progress(overrides: Partial<IndexingProgressResponse> = {}): IndexingProgressResponse {
   return {
     repositoryId: 7,
@@ -69,6 +84,11 @@ describe('RepositoryDetailPage', () => {
     // than hit a real, unmocked fetch() (the page calls it unconditionally while
     // isPolling is true).
     vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(progress());
+    // Default: a benign estimate response. Only READY-status tests ever trigger this
+    // fetch at all (design doc generation-cost-estimate.md §②'s conditional-fetch gate);
+    // every other test's repository status never reaches READY, so this default is inert
+    // for them and this just keeps the READY-path tests from hitting a real fetch().
+    vi.spyOn(generationEstimateApi, 'getGenerationEstimate').mockResolvedValue(readyEstimate);
   });
 
   afterEach(() => {
@@ -621,6 +641,105 @@ describe('RepositoryDetailPage', () => {
         section: '1장 개요',
         materialType: '초등학생도 이해할 수 있게 아주 쉽게',
       });
+    });
+  });
+
+  describe('generation cost estimate (design doc generation-cost-estimate.md §②)', () => {
+    it('fetches and renders the max-cost caption alongside the average actual cost when the repository is READY', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      const estimateSpy = vi.spyOn(generationEstimateApi, 'getGenerationEstimate').mockResolvedValue(readyEstimate);
+
+      renderDetail();
+
+      await waitFor(() => expect(estimateSpy).toHaveBeenCalledWith(7));
+      expect(await screen.findByText(
+        /예상 비용 ≤ \$0\.1326 \(최대 추정치, 실제는 보통 더 낮음\) · 참고: 지금까지 평균 실제 생성 비용 \$0\.0025/,
+      )).toBeInTheDocument();
+    });
+
+    it('does not call getGenerationEstimate while the repository is not READY', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      const estimateSpy = vi.spyOn(generationEstimateApi, 'getGenerationEstimate');
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(estimateSpy).not.toHaveBeenCalled();
+    });
+
+    it('hides the caption entirely when the estimate has not loaded (e.g. request failed)', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(generationEstimateApi, 'getGenerationEstimate').mockRejectedValue(new Error('estimate failed'));
+
+      renderDetail();
+
+      await screen.findByRole('button', { name: '생성 (실비용 발생)' });
+      expect(screen.queryByText(/예상 비용/)).not.toBeInTheDocument();
+    });
+
+    it('includes the max-cost ceiling in the ConfirmDialog warning text when confirming generation', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(generationEstimateApi, 'getGenerationEstimate').mockResolvedValue(readyEstimate);
+
+      renderDetail();
+      const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
+      await waitFor(() => expect(screen.getByText(/예상 비용/)).toBeInTheDocument());
+      fireEvent.change(screen.getByLabelText('section'), { target: { value: '1장 개요' } });
+
+      fireEvent.click(button);
+
+      const dialog = await screen.findByRole('alertdialog');
+      // Audit gap: the prior assertion only checked the warning text's PREFIX (up to the
+      // ceiling amount) -- it never confirmed the design's explicit requirement (§②
+      // "두 곳 모두 ... avgGenerationCostPerMaterialUsd ... 나란히 보여준다") that the
+      // measured average cost is ALSO present in this same dialog string, not just in the
+      // page's standalone caption.
+      const dialogWarning = within(dialog).getByText(
+        /경고: 이 작업은 Claude\(Sonnet\) 생성 API를 1회 호출합니다\. 실비용이 발생합니다\. 예상 비용 ≤ \$0\.1326/,
+      );
+      expect(dialogWarning).toBeInTheDocument();
+      expect(dialogWarning.textContent).toContain('참고: 지금까지 평균 실제 생성 비용 $0.0025');
+    });
+
+    it('does not render the caption yet while the estimate request is still in flight', async () => {
+      // Loading state: the fetch has started (repo already resolved as READY) but the
+      // estimate promise has not resolved -- same "never-resolving promise" pattern used
+      // by the top-of-file loading test, applied to this specific fetch instead of all
+      // three. The generation form (and its now-disabled-by-status button) must render
+      // without the caption flashing a stale/undefined value.
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(generationEstimateApi, 'getGenerationEstimate').mockReturnValue(new Promise(() => {}));
+
+      renderDetail();
+
+      await screen.findByRole('button', { name: '생성 (실비용 발생)' });
+      expect(screen.queryByText(/예상 비용/)).not.toBeInTheDocument();
+    });
+
+    it('renders a dash (not a crash) when maxEstimatedCostUsd is null (unpriced model)', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(generationEstimateApi, 'getGenerationEstimate').mockResolvedValue({
+        ...readyEstimate,
+        maxEstimatedCostUsd: null,
+      });
+
+      renderDetail();
+
+      expect(await screen.findByText(/예상 비용 ≤ — \(최대 추정치, 실제는 보통 더 낮음\)/)).toBeInTheDocument();
     });
   });
 
