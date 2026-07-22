@@ -3,6 +3,7 @@ package com.codelearn.service;
 import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
 import com.codelearn.repository.RepositoryRepository;
+import java.time.OffsetDateTime;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,6 +52,10 @@ public class IndexingReservationWriter {
         // run's reason on every new reindex attempt, so a stale message never survives
         // into a run that goes on to succeed (or fails for a different reason).
         repository.setErrorMessage(null);
+        // Indexing UX slice (design doc indexing-ux-elapsed.md §②B): record when THIS run
+        // was reserved -- reset on every reservation (including reindex) so it always
+        // reflects "this run's start", not "the first ever run".
+        repository.setIndexingStartedAt(OffsetDateTime.now());
         return repositoryRepository.save(repository);
     }
 }

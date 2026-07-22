@@ -30,6 +30,14 @@ public class Repository {
     @Column(name = "last_indexed_at")
     private OffsetDateTime lastIndexedAt;
 
+    // Indexing UX slice (V8 migration, design doc indexing-ux-elapsed.md §②B): when the
+    // *current* indexing run was reserved -- set by IndexingReservationWriter.reserve() on
+    // every reservation (including reindex, so this always reflects "this run" rather than
+    // "the first ever run"). Null for repositories never (re)indexed since this migration.
+    // Display-only (frontend elapsed-time UI); nothing else in the pipeline reads it.
+    @Column(name = "indexing_started_at")
+    private OffsetDateTime indexingStartedAt;
+
     // Week 6 indexing-status-transparency (V7 migration, design doc
     // week6-indexing-status.md §②A): a short, pre-sanitized (never raw exception text --
     // see service.IndexingFailureMessages) reason for the most recent FAILED indexing
@@ -104,6 +112,14 @@ public class Repository {
 
     public void setLastIndexedAt(OffsetDateTime lastIndexedAt) {
         this.lastIndexedAt = lastIndexedAt;
+    }
+
+    public OffsetDateTime getIndexingStartedAt() {
+        return indexingStartedAt;
+    }
+
+    public void setIndexingStartedAt(OffsetDateTime indexingStartedAt) {
+        this.indexingStartedAt = indexingStartedAt;
     }
 
     public String getErrorMessage() {

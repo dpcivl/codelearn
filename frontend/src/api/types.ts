@@ -32,6 +32,10 @@ export interface IndexingProgressResponse {
   chunksTotal: number;
   chunksEmbedded: number;
   lastActivityAt: string | null;
+  /** Indexing UX slice (design doc indexing-ux-elapsed.md §②B) -- when the current
+   * indexing run was reserved, or `null` if this repository has never been (re)indexed
+   * since the field was introduced. Powers the live elapsed-time counter (no ETA). */
+  indexingStartedAt: string | null;
 }
 
 /** `web.dto.RepositoryCreateRequest`. */

@@ -12,6 +12,10 @@ import java.time.OffsetDateTime;
  *                      meaningless outside that state).
  * @param lastActivityAt latest {@code llm_call_log.created_at} for this repository, or
  *                        {@code null} if no LLM call has been logged yet.
+ * @param indexingStartedAt when the current indexing run was reserved (design doc
+ *                          indexing-ux-elapsed.md §②B), or {@code null} if the repository
+ *                          has never been (re)indexed since the V8 migration -- lets the
+ *                          frontend render a live elapsed-time counter without an ETA.
  */
 public record IndexingProgressResponse(
         Long repositoryId,
@@ -21,5 +25,6 @@ public record IndexingProgressResponse(
         long filesSummarized,
         long chunksTotal,
         long chunksEmbedded,
-        OffsetDateTime lastActivityAt) {
+        OffsetDateTime lastActivityAt,
+        OffsetDateTime indexingStartedAt) {
 }

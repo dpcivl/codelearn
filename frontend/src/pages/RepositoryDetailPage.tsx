@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatusBadge } from '../components/StatusBadge';
@@ -52,6 +52,35 @@ function formatHeartbeat(lastActivityAt: string | null): string {
   }
   const elapsedSeconds = Math.max(0, Math.round((Date.now() - new Date(lastActivityAt).getTime()) / 1000));
   return `마지막 활동: ${elapsedSeconds}초 전`;
+}
+
+// Korean labels for IndexingProgressResponse.phase (design doc indexing-ux-elapsed.md §②B).
+const PHASE_LABELS: Record<string, string> = {
+  COLLECTING: '수집',
+  SUMMARIZING: '요약',
+  EMBEDDING: '임베딩',
+  FINALIZING: '마무리',
+};
+
+function formatPhaseLabel(phase: string | null): string | null {
+  if (!phase) {
+    return null;
+  }
+  return PHASE_LABELS[phase] ?? phase;
+}
+
+/** "경과 Xm Ys" from `indexingStartedAt` to `nowMs` (design doc indexing-ux-elapsed.md §②B).
+ * Deliberately NO ETA -- see design doc §③-2 (candidate paths cannot bound total work
+ * early in a run, and the project rejects showing numbers it cannot back up). `null` when
+ * `indexingStartedAt` is unknown (legacy repositories indexed before this field existed). */
+function formatElapsed(indexingStartedAt: string | null, nowMs: number): string | null {
+  if (!indexingStartedAt) {
+    return null;
+  }
+  const elapsedSeconds = Math.max(0, Math.round((nowMs - new Date(indexingStartedAt).getTime()) / 1000));
+  const minutes = Math.floor(elapsedSeconds / 60);
+  const seconds = elapsedSeconds % 60;
+  return `경과 ${minutes}m ${seconds}s`;
 }
 
 export function RepositoryDetailPage() {
@@ -109,6 +138,35 @@ export function RepositoryDetailPage() {
     [id, isPolling],
   );
   usePolling(progressState.refetch, POLL_INTERVAL_MS, isPolling);
+
+  // Cost-card staleness fix (design doc indexing-ux-elapsed.md §②A): costState/materialsState
+  // are only fetched once on mount (deps = [id]), so they go stale once indexing produces new
+  // llm_call_log rows. Refetch both exactly once when isPolling transitions true -> false
+  // (indexing/generation-adjacent work just finished, READY or FAILED either way). A ref
+  // tracks the previous isPolling value so this only fires on the transition, not on every
+  // render -- refetch() itself is a stable useCallback (useFetch.ts) and is deliberately left
+  // out of the deps array so this effect only re-runs when isPolling itself changes.
+  const prevIsPolling = useRef(isPolling);
+  useEffect(() => {
+    if (prevIsPolling.current && !isPolling) {
+      costState.refetch();
+      materialsState.refetch();
+    }
+    prevIsPolling.current = isPolling;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPolling]);
+
+  // Live elapsed-time ticker (design doc indexing-ux-elapsed.md §②B) -- only ticks while
+  // isPolling, cleared on stop/unmount. Deliberately a plain re-render trigger (no fetch),
+  // separate from the existing 4s status/progress polling.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isPolling) {
+      return undefined;
+    }
+    const tickerId = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tickerId);
+  }, [isPolling]);
 
   const [section, setSection] = useState('');
   const [materialTypeOption, setMaterialTypeOption] = useState('');
@@ -184,6 +242,11 @@ export function RepositoryDetailPage() {
     return <ErrorState message="잘못된 레포 ID입니다." />;
   }
 
+  // Derived display strings (design doc indexing-ux-elapsed.md §②B), computed here (not
+  // hooks) so they simply re-derive on every render from progressState.data/nowMs.
+  const phaseLabel = formatPhaseLabel(progressState.data?.phase ?? null);
+  const elapsedLabel = formatElapsed(progressState.data?.indexingStartedAt ?? null, nowMs);
+
   return (
     <section>
       <Link className={styles.backLink} to="/repositories">
@@ -216,6 +279,8 @@ export function RepositoryDetailPage() {
           {isPolling && (
             <p className={styles.metaSub}>
               <span className={styles.spinner} aria-hidden="true" />
+              {phaseLabel && `[${phaseLabel}] `}
+              {elapsedLabel && `${elapsedLabel} · `}
               {progressState.data
                 ? `파일 요약 ${progressState.data.filesSummarized}개 완료 · ${formatEmbeddingProgress(progressState.data)}`
                 : '인덱싱 진행 중 -- 자동으로 상태를 갱신합니다.'}

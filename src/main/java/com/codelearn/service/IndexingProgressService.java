@@ -72,7 +72,8 @@ public class IndexingProgressService {
                 : null;
 
         return new IndexingProgressResponse(repositoryId, repository.getStatus().name(), phase,
-                filesCollected, filesSummarized, chunksTotal, chunksEmbedded, lastActivityAt);
+                filesCollected, filesSummarized, chunksTotal, chunksEmbedded, lastActivityAt,
+                repository.getIndexingStartedAt());
     }
 
     /**

@@ -68,6 +68,7 @@ function progress(overrides: Partial<IndexingProgressResponse> = {}): IndexingPr
     chunksTotal: 0,
     chunksEmbedded: 0,
     lastActivityAt: null,
+    indexingStartedAt: null,
     ...overrides,
   };
 }
@@ -360,6 +361,205 @@ describe('RepositoryDetailPage', () => {
         await vi.advanceTimersByTimeAsync(20000);
       });
       expect(progressSpy.mock.calls.length).toBe(callsAfterSecondTick);
+    });
+  });
+
+  describe('cost/materials refetch on indexing completion (design doc indexing-ux-elapsed.md §②A)', () => {
+    it('refetches cost and materials exactly once when isPolling transitions true -> false', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(repositoriesApi, 'getRepository')
+        .mockResolvedValueOnce(repo('INDEXING'))
+        .mockResolvedValue(repo('READY', { lastIndexedAt: '2026-01-01T00:00:00Z' }));
+      const listMaterialsSpy = vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      const costSpy = vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(costSpy).toHaveBeenCalledTimes(1);
+      expect(listMaterialsSpy).toHaveBeenCalledTimes(1);
+
+      // Status poll tick flips INDEXING -> READY: this is the true -> false transition.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(costSpy).toHaveBeenCalledTimes(2);
+      expect(listMaterialsSpy).toHaveBeenCalledTimes(2);
+
+      // Further ticks (already READY, no more transitions) must not add more calls --
+      // regression guard against an infinite refetch loop.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+      expect(costSpy).toHaveBeenCalledTimes(2);
+      expect(listMaterialsSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not refetch cost/materials again when the repository is already READY on first load (no transition)', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      const listMaterialsSpy = vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      const costSpy = vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(costSpy).toHaveBeenCalledTimes(1);
+      expect(listMaterialsSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+      expect(costSpy).toHaveBeenCalledTimes(1);
+      expect(listMaterialsSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('refetches cost/materials on a FAILED transition too, not only READY', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(repositoriesApi, 'getRepository')
+        .mockResolvedValueOnce(repo('INDEXING'))
+        .mockResolvedValue(repo('FAILED'));
+      const listMaterialsSpy = vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      const costSpy = vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(costSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(costSpy).toHaveBeenCalledTimes(2);
+      expect(listMaterialsSpy).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('elapsed time + phase label (design doc indexing-ux-elapsed.md §②B, no ETA)', () => {
+    it('renders the Korean phase label and a live elapsed-time counter that updates every second', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-07-22T10:00:00Z'));
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(
+        progress({ phase: 'EMBEDDING', indexingStartedAt: '2026-07-22T09:59:00Z' }), // 60s before "now"
+      );
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText(/\[임베딩\]/)).toBeInTheDocument();
+      expect(screen.getByText(/경과 1m 0s/)).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(screen.getByText(/경과 1m 1s/)).toBeInTheDocument();
+    });
+
+    it('renders each phase as its Korean label', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(progress({ phase: 'COLLECTING' }));
+
+      renderDetail();
+
+      expect(await screen.findByText(/\[수집\]/)).toBeInTheDocument();
+    });
+
+    it('omits the elapsed label when indexingStartedAt is null (legacy repository)', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(progress({ indexingStartedAt: null }));
+
+      renderDetail();
+
+      await screen.findByText(/파일 요약/);
+      expect(screen.queryByText(/경과 \d/)).not.toBeInTheDocument();
+    });
+
+    it('does not render the elapsed label once the repository is READY, and stops ticking', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(screen.queryByText(/경과 \d/)).not.toBeInTheDocument();
+
+      // If the ticker leaked (kept running after READY), this would still be a no-op for
+      // the assertion below since READY never renders the elapsed block anyway -- this
+      // mainly proves advancing time post-READY does not throw/error.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(screen.queryByText(/경과 \d/)).not.toBeInTheDocument();
+    });
+
+    // Gap-closing tests (qa-tester, indexing-ux-elapsed.md audit): the test above cannot
+    // actually distinguish "ticker cleaned up" from "ticker leaked but READY never renders
+    // the elapsed block anyway" -- its own comment admits this. `vi.getTimerCount()`
+    // inspects the fake-timer queue directly (independent of what's rendered), so a leaked
+    // `setInterval(..., 1000)` from the ticker effect (RepositoryDetailPage.tsx's own
+    // second `useEffect`, separate from the two `usePolling` instances) shows up as a
+    // nonzero count even though nothing on screen would reveal it.
+    it('leaves zero pending timers (status poll, progress poll, AND the 1s elapsed ticker) once isPolling transitions to false', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(repositoriesApi, 'getRepository')
+        .mockResolvedValueOnce(repo('INDEXING'))
+        .mockResolvedValue(repo('READY', { lastIndexedAt: '2026-01-01T00:00:00Z' }));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(
+        progress({ indexingStartedAt: '2026-07-22T09:59:00Z' }),
+      );
+
+      renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      // Three intervals should be live while INDEXING: the status poll, the progress poll,
+      // and the elapsed-time ticker.
+      expect(vi.getTimerCount()).toBe(3);
+
+      // The 4s status-poll tick flips INDEXING -> READY.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('leaves zero pending timers (including the elapsed ticker) on unmount while still INDEXING', async () => {
+      vi.useFakeTimers();
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+      vi.spyOn(repositoriesApi, 'getRepositoryProgress').mockResolvedValue(
+        progress({ indexingStartedAt: '2026-07-22T09:59:00Z' }),
+      );
+
+      const { unmount } = renderDetail();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(vi.getTimerCount()).toBe(3);
+
+      unmount();
+
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 

@@ -7,6 +7,7 @@ import com.codelearn.TestcontainersConfiguration;
 import com.codelearn.domain.Repository;
 import com.codelearn.domain.RepositoryStatus;
 import com.codelearn.repository.RepositoryRepository;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CyclicBarrier;
@@ -83,6 +84,42 @@ class IndexingReservationWriterTest {
         assertThat(reserved.getErrorMessage()).isNull();
         Repository persisted = repositoryRepository.findByIdentifier(identifier).orElseThrow();
         assertThat(persisted.getErrorMessage()).isNull();
+    }
+
+    // --- Indexing UX slice (design doc indexing-ux-elapsed.md §②B) ---
+
+    @Test
+    void reservingANewIdentifierRecordsIndexingStartedAt() {
+        String identifier = "reservation-started-new-" + System.nanoTime();
+        OffsetDateTime before = OffsetDateTime.now();
+
+        Repository reserved = reservationWriter.reserve(identifier);
+
+        assertThat(reserved.getIndexingStartedAt()).isNotNull();
+        assertThat(reserved.getIndexingStartedAt()).isAfterOrEqualTo(before);
+        Repository persisted = repositoryRepository.findByIdentifier(identifier).orElseThrow();
+        assertThat(persisted.getIndexingStartedAt()).isNotNull();
+    }
+
+    @Test
+    void reservingAnExistingRepositoryAgainRefreshesIndexingStartedAt() throws InterruptedException {
+        String identifier = "reservation-started-refresh-" + System.nanoTime();
+        repositoryRepository.save(new Repository(identifier, RepositoryStatus.READY));
+
+        Repository firstReservation = reservationWriter.reserve(identifier);
+        OffsetDateTime firstStartedAt = firstReservation.getIndexingStartedAt();
+        assertThat(firstStartedAt).isNotNull();
+
+        // Flip back to a re-reservable status (INDEXING itself would be rejected as a
+        // duplicate) and reserve again -- simulates a reindex after the first run finished.
+        firstReservation.setStatus(RepositoryStatus.READY);
+        repositoryRepository.save(firstReservation);
+        Thread.sleep(5); // ensure a strictly later timestamp even at low clock resolution
+
+        Repository secondReservation = reservationWriter.reserve(identifier);
+
+        assertThat(secondReservation.getIndexingStartedAt()).isNotNull();
+        assertThat(secondReservation.getIndexingStartedAt()).isAfter(firstStartedAt);
     }
 
     @Test
