@@ -334,3 +334,111 @@ describe('RepositoryListPage registration confirm gate', () => {
     });
   });
 });
+
+// Row delete gate (task addendum: 사용자가 목록 행 + 상세 둘 다 요청 -- design doc's
+// original draft was detail-only). Uses the same fireEvent-based confirm-gate pattern as
+// the registration confirm gate above.
+describe('RepositoryListPage row delete', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function renderWithRepos() {
+    vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      { id: 1, identifier: 'octocat/ready-repo', status: 'READY', lastIndexedAt: '2026-01-01T00:00:00Z', errorMessage: null },
+      { id: 2, identifier: 'octocat/indexing-repo', status: 'INDEXING', lastIndexedAt: null, errorMessage: null },
+    ]);
+    return render(
+      <MemoryRouter initialEntries={['/repositories']}>
+        <Routes>
+          <Route path="/repositories" element={<RepositoryListPage />} />
+          <Route path="/repositories/:id" element={<div>상세 페이지</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  it('disables the delete button for an INDEXING row', async () => {
+    renderWithRepos();
+    const indexingRow = (await screen.findByText('octocat/indexing-repo')).closest('tr')!;
+
+    expect(within(indexingRow).getByRole('button', { name: '삭제' })).toBeDisabled();
+  });
+
+  it('enables the delete button for a READY row', async () => {
+    renderWithRepos();
+    const readyRow = (await screen.findByText('octocat/ready-repo')).closest('tr')!;
+
+    expect(within(readyRow).getByRole('button', { name: '삭제' })).not.toBeDisabled();
+  });
+
+  it('does not navigate to the detail page when the delete button is clicked (stopPropagation)', async () => {
+    renderWithRepos();
+    const readyRow = (await screen.findByText('octocat/ready-repo')).closest('tr')!;
+
+    fireEvent.click(within(readyRow).getByRole('button', { name: '삭제' }));
+
+    expect(await screen.findByText('레포 삭제 확인')).toBeInTheDocument();
+    expect(screen.queryByText('상세 페이지')).not.toBeInTheDocument();
+  });
+
+  it('does not call deleteRepository just from clicking the row delete button -- shows the confirm dialog first', async () => {
+    const deleteSpy = vi.spyOn(repositoriesApi, 'deleteRepository');
+    renderWithRepos();
+    const readyRow = (await screen.findByText('octocat/ready-repo')).closest('tr')!;
+
+    fireEvent.click(within(readyRow).getByRole('button', { name: '삭제' }));
+
+    expect(await screen.findByText('레포 삭제 확인')).toBeInTheDocument();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not call deleteRepository when the confirm dialog is cancelled', async () => {
+    const deleteSpy = vi.spyOn(repositoriesApi, 'deleteRepository');
+    renderWithRepos();
+    const readyRow = (await screen.findByText('octocat/ready-repo')).closest('tr')!;
+    fireEvent.click(within(readyRow).getByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '취소' }));
+
+    expect(screen.queryByText('레포 삭제 확인')).not.toBeInTheDocument();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('calls deleteRepository with the row id and refetches the list after confirming', async () => {
+    const deleteSpy = vi.spyOn(repositoriesApi, 'deleteRepository').mockResolvedValue(undefined);
+    const listSpy = vi.spyOn(repositoriesApi, 'listRepositories').mockResolvedValue([
+      { id: 1, identifier: 'octocat/ready-repo', status: 'READY', lastIndexedAt: '2026-01-01T00:00:00Z', errorMessage: null },
+    ]);
+    render(
+      <MemoryRouter>
+        <RepositoryListPage />
+      </MemoryRouter>,
+    );
+    const readyRow = (await screen.findByText('octocat/ready-repo')).closest('tr')!;
+    fireEvent.click(within(readyRow).getByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '삭제 (되돌릴 수 없음)' }));
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(1));
+    await waitFor(() => expect(listSpy).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText('레포 삭제 확인')).not.toBeInTheDocument();
+  });
+
+  it('shows an error message and does not refetch when deleteRepository fails (e.g. 409)', async () => {
+    const deleteSpy = vi
+      .spyOn(repositoriesApi, 'deleteRepository')
+      .mockRejectedValue(new Error('인덱싱 중에는 삭제할 수 없습니다. 완료 후 다시 시도하세요.'));
+    renderWithRepos();
+    const readyRow = (await screen.findByText('octocat/ready-repo')).closest('tr')!;
+    fireEvent.click(within(readyRow).getByRole('button', { name: '삭제' }));
+    const dialog = await screen.findByRole('alertdialog');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '삭제 (되돌릴 수 없음)' }));
+
+    await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/오류: 인덱싱 중에는 삭제할 수 없습니다/)).toBeInTheDocument();
+  });
+});

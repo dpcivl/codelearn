@@ -5,6 +5,7 @@ import com.codelearn.service.DuplicateIndexingException;
 import com.codelearn.service.LocalSourceDisabledException;
 import com.codelearn.service.MaterialNotFoundException;
 import com.codelearn.service.NoIndexedContentException;
+import com.codelearn.service.RepositoryDeletionNotAllowedException;
 import com.codelearn.service.RepositoryNotFoundException;
 import com.codelearn.service.RepositoryNotReadyException;
 import java.util.Map;
@@ -61,6 +62,16 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(RepositoryNotReadyException.class)
     public ResponseEntity<Map<String, String>> handleRepositoryNotReady(RepositoryNotReadyException e) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
+    }
+
+    @ExceptionHandler(RepositoryDeletionNotAllowedException.class)
+    public ResponseEntity<Map<String, String>> handleRepositoryDeletionNotAllowed(
+            RepositoryDeletionNotAllowedException e) {
+        // Same 409 "repository not currently in a state that can serve this request" family
+        // as RepositoryNotReadyException/DuplicateIndexingException/NoIndexedContentException
+        // -- fixed Korean sentence + id/status only, safe to expose as-is (design doc
+        // repository-deletion.md §②B).
         return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", e.getMessage()));
     }
 
