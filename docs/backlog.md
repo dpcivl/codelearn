@@ -142,7 +142,7 @@
 
 ## 실사용 중 발견 — CI 플레이키 프론트 테스트 (2026-07-21, PR #11에서 관찰)
 
-- **[플레이키] `RepositoryDetailPage.test.tsx` — `disables the "생성" button while not READY, and enables it once READY`** — CI에서 간헐 실패(`Unable to find an element with the text: "레포가 READY 상태여야 학습자료를 생성할 수 있습니다."`). PR #11(백엔드 전용 변경, 프론트 무관)에서 **동일 커밋인데 push-run은 실패·PR-run은 통과**, 로컬 3회 연속 35/35 통과로 순수 플레이키 확인 → 실패 잡 재실행으로 병합. 원인 추정: 상태 전이(비-READY→READY) 후 헬퍼 텍스트가 렌더되기 전에 동기 `getByText`로 조회(async 대기 부족). 안정화 시 해당 단언을 `findByText`/`waitFor`로 바꾸는 별도 슬라이스로. 지금은 기록만.
+- ~~**[플레이키] `RepositoryDetailPage.test.tsx` — `disables the "생성" button while not READY`**~~ — ✅ **해결(2026-07-22)**. 근본 원인 확정: 생성 버튼은 **로딩 렌더에서도** 존재(폼이 항상 렌더, 버튼은 `repoState.data?.status !== 'READY'`로 disabled)해서 `findByRole('button')`이 `repoState.data` 로드 **전에** resolve되는데, 헬퍼 텍스트("레포가 READY...")는 `repoState.data && ...` 조건이라 데이터 로드 후에만 렌더 → 그 사이 동기 `getByText`가 실행되면 실패(CI 느릴 때 간헐 발생). 수정: 데이터 의존 헬퍼 텍스트를 `await findByText`(재시도)로 먼저 기다린 뒤 버튼 disabled 단언 → race 원인 제거. 로컬 25회 반복 0실패. 사이드 스캔 결과 동일 안티패턴 없음(다른 `getByText`들은 앞선 `await findByText`나 fake-timer `act`로 이미 데이터 게이팅됨).
 
 ## 생성 실패 처리에서 파생된 후속 (2026-07-21, PR 리뷰에서 발견)
 

@@ -370,9 +370,15 @@ describe('RepositoryDetailPage', () => {
 
     renderDetail();
 
-    const button = await screen.findByRole('button', { name: '생성 (실비용 발생)' });
-    expect(button).toBeDisabled();
-    expect(screen.getByText('레포가 READY 상태여야 학습자료를 생성할 수 있습니다.')).toBeInTheDocument();
+    // The generate button renders (disabled) even during the initial loading pass, so
+    // findByRole can resolve before repoState.data has loaded. The "not READY" helper text,
+    // by contrast, only renders once repoState.data is present -- so wait for THAT
+    // (findByText retries) before asserting, instead of a one-shot getByText that can race
+    // the repo fetch on a slow CI runner (flaky-test fix; see docs/backlog.md).
+    expect(
+      await screen.findByText('레포가 READY 상태여야 학습자료를 생성할 수 있습니다.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '생성 (실비용 발생)' })).toBeDisabled();
   });
 
   describe('material-generation confirm gate', () => {
