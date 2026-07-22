@@ -159,7 +159,7 @@ class GenerationEstimateServiceTest {
     @Test
     void estimateTreatsZeroModuleSummariesAsZeroCharsWhenChunksExist() {
         // The exact edge design §⑥ calls out: chunks exist (embedded, so
-        // existsEmbeddedByRepositoryId is true and the precondition passes) but zero
+        // countEmbeddedByRepositoryId is nonzero and the precondition passes) but zero
         // module_summary rows yet (hierarchical summary backfill hasn't run).
         Repository repository = readyRepositoryWithSummary("estimate-zero-modules", "Summary.");
         SourceFile file = sourceFileRepository.save(new SourceFile(repository, "A.java", "h", "java"));

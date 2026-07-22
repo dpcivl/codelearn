@@ -65,25 +65,6 @@ public interface CodeChunkRepository extends JpaRepository<CodeChunk, Long> {
     long countEmbeddedByRepositoryId(@Param("repositoryId") Long repositoryId);
 
     /**
-     * Cheap existence check (design doc cost-report-failed-bucket.md §②A) — used by
-     * {@code GenerationService} BEFORE spending a Voyage query-embedding call to find out
-     * whether this repository has any RAG content at all. Mirrors
-     * {@link #findNearestByRepository}'s own {@code WHERE} clause ({@code embedding IS NOT
-     * NULL}) so a {@code true} here guarantees that query can find at least one candidate
-     * (barring a concurrent re-index deleting chunks in between — see the caller's own
-     * comment on why the post-query empty-list check is kept as a defensive backstop
-     * despite this). Returns a boolean directly since callers only need existence, not a
-     * count — but this is a plain readability choice, not a performance one: HQL
-     * {@code COUNT(c) > 0} still counts every matching row under the hood, it is not a true
-     * SQL {@code EXISTS} short-circuit. A real short-circuiting rewrite (or reusing
-     * {@link #countEmbeddedByRepositoryId}) is tracked as follow-up cleanup, see
-     * docs/backlog.md.
-     */
-    @Query("SELECT COUNT(c) > 0 FROM CodeChunk c WHERE c.sourceFile.repository.id = :repositoryId "
-            + "AND c.embedding IS NOT NULL")
-    boolean existsEmbeddedByRepositoryId(@Param("repositoryId") Long repositoryId);
-
-    /**
      * Content *lengths* only, not the content itself (design doc
      * generation-cost-estimate.md §②) -- the pre-generation cost ceiling only needs how
      * many characters the top-K largest chunks would contribute to the prompt, never the

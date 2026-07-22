@@ -104,7 +104,7 @@ public class GenerationEstimateService {
         if (repository.getStatus() != RepositoryStatus.READY) {
             throw new RepositoryNotReadyException(repositoryId, repository.getStatus());
         }
-        if (!codeChunkRepository.existsEmbeddedByRepositoryId(repositoryId)) {
+        if (codeChunkRepository.countEmbeddedByRepositoryId(repositoryId) == 0) {
             throw new NoIndexedContentException(repositoryId);
         }
 

@@ -88,7 +88,7 @@ public class GenerationService {
         // spend entirely for a repository with zero RAG content, instead of paying for the
         // embedding first and only then discovering findNearestByRepository has nothing to
         // search (the pre-existing behavior this replaces).
-        if (!codeChunkRepository.existsEmbeddedByRepositoryId(repositoryId)) {
+        if (codeChunkRepository.countEmbeddedByRepositoryId(repositoryId) == 0) {
             throw new NoIndexedContentException(repositoryId);
         }
 
@@ -104,7 +104,7 @@ public class GenerationService {
             List<CodeChunk> chunks = codeChunkRepository.findNearestByRepository(
                     repositoryId, queryEmbedding.embedding(), properties.getTopK());
             if (chunks.isEmpty()) {
-                // Deliberately KEPT even though the existsEmbeddedByRepositoryId() check
+                // Deliberately KEPT even though the countEmbeddedByRepositoryId() check
                 // above already covers the common case (design doc
                 // cost-report-failed-bucket.md §②A) -- these two calls are not wrapped in
                 // one transaction (R9: slow external calls, including the Voyage call in
