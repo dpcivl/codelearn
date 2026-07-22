@@ -170,9 +170,36 @@ class IndexingProgressServiceTest {
         assertThat(result.lastActivityAt()).isEqualTo(activity);
     }
 
+    // --- Indexing UX slice (design doc indexing-ux-elapsed.md §②B) ---
+
+    @Test
+    void responseCarriesIndexingStartedAtThroughWhenPresent() {
+        stubRepository(RepositoryStatus.INDEXING, OffsetDateTime.parse("2026-07-21T09:55:00Z"));
+        stubCounts(3, 2, 7, 4);
+
+        IndexingProgressResponse result = service.buildProgress(REPO_ID);
+
+        assertThat(result.indexingStartedAt()).isEqualTo(OffsetDateTime.parse("2026-07-21T09:55:00Z"));
+    }
+
+    @Test
+    void indexingStartedAtIsNullWhenTheRepositoryHasNeverBeenReservedSinceTheMigration() {
+        stubRepository(RepositoryStatus.INDEXING, null);
+        stubCounts(3, 2, 7, 4);
+
+        IndexingProgressResponse result = service.buildProgress(REPO_ID);
+
+        assertThat(result.indexingStartedAt()).isNull();
+    }
+
     private void stubRepository(RepositoryStatus status) {
+        stubRepository(status, null);
+    }
+
+    private void stubRepository(RepositoryStatus status, OffsetDateTime indexingStartedAt) {
         Repository repository = new Repository("owner/repo", status);
         ReflectionTestUtils.setField(repository, "id", REPO_ID);
+        repository.setIndexingStartedAt(indexingStartedAt);
         when(repositoryRepository.findById(REPO_ID)).thenReturn(Optional.of(repository));
     }
 

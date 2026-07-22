@@ -327,7 +327,8 @@ class RepositoryControllerTest {
     void progressReturns200WithTheServiceResponseBody() throws Exception {
         IndexingProgressResponse response = new IndexingProgressResponse(
                 14L, "INDEXING", "EMBEDDING", 12L, 12L, 40L, 15L,
-                OffsetDateTime.parse("2026-07-21T10:00:00Z"));
+                OffsetDateTime.parse("2026-07-21T10:00:00Z"),
+                OffsetDateTime.parse("2026-07-21T09:55:00Z"));
         when(indexingProgressService.buildProgress(14L)).thenReturn(response);
 
         mockMvc.perform(get("/repositories/14/progress"))
@@ -339,7 +340,8 @@ class RepositoryControllerTest {
                 .andExpect(jsonPath("$.filesSummarized").value(12))
                 .andExpect(jsonPath("$.chunksTotal").value(40))
                 .andExpect(jsonPath("$.chunksEmbedded").value(15))
-                .andExpect(jsonPath("$.lastActivityAt").exists());
+                .andExpect(jsonPath("$.lastActivityAt").exists())
+                .andExpect(jsonPath("$.indexingStartedAt").exists());
     }
 
     @Test
@@ -353,13 +355,14 @@ class RepositoryControllerTest {
     @Test
     void progressRendersANullPhaseAndNullLastActivityAtAsJsonNullNotAnError() throws Exception {
         IndexingProgressResponse response = new IndexingProgressResponse(
-                15L, "READY", null, 5L, 5L, 10L, 10L, null);
+                15L, "READY", null, 5L, 5L, 10L, 10L, null, null);
         when(indexingProgressService.buildProgress(15L)).thenReturn(response);
 
         mockMvc.perform(get("/repositories/15/progress"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.phase").doesNotExist())
-                .andExpect(jsonPath("$.lastActivityAt").doesNotExist());
+                .andExpect(jsonPath("$.lastActivityAt").doesNotExist())
+                .andExpect(jsonPath("$.indexingStartedAt").doesNotExist());
     }
 
     // --- generation-cost-estimate.md §②: GET /repositories/{id}/generation-estimate ---

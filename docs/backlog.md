@@ -128,6 +128,15 @@
 
 - ~~**[품질] 코드블록 구문강조(syntax highlighting)**~~ — **완료(2026-07-22, `docs/design/code-syntax-highlighting.md`).** `rehype-highlight@^7.0.2`(승인됨)를 `ReactMarkdown`의 `rehypePlugins`에 추가(`detect:true`+`ignoreMissing:true`), `MaterialDetailPage.module.css`에 `:global(.hljs-*)`로 토큰 색상 직접 정의(라이트/다크 대응). `rehype-raw`는 여전히 미추가 — AST 텍스트 토큰에 className만 부여할 뿐 원시 HTML을 파싱/주입하지 않아 기존 XSS 방어 전제가 그대로 유지됨(회귀 테스트로 실증). 번들 gzip 기준 +53kB(+40%, 132→185kB) 증가는 감수.
 
+## 인덱싱 UX 개선 슬라이스에서 나온 후속 (2026-07-22) — `docs/design/indexing-ux-elapsed.md`
+
+- **[검토 후보] 인덱싱 ETA(예상 완료 시각)** — 이번 슬라이스에서 사용자가 명시적으로 배제(경과
+  시간만, ETA 없음 — 인덱싱 초반엔 전체 파일 수 자체가 미확정이라 부정확한 숫자가 나오고,
+  "가짜 숫자를 보여주지 않는다"는 프로젝트 원칙과 충돌). 다만 "수집(COLLECTING) 단계가 끝나
+  `filesCollected`가 사실상 확정된 이후부터는 대략치를 보여줄 수 있지 않을까"라는 여지는 남아
+  있어 후보로 남긴다. 재검토 조건: 실사용 중 "얼마나 더 걸리는지" 요구가 반복 관찰될 때. 착수
+  시 반드시 "이 숫자는 대략치다"임을 UI에서 명확히 표시(설계 §③-2의 우려를 그대로 승계).
+
 ## Phase 2 — 수익화 (park, 2026-07-21)
 
 - **크레딧 충전 기반 BM** — 요청당 실변동비(LLM 토큰) pass-through 모델. 계측(`llm_call_log.estimated_cost` + `GET /reports/cost` 비용 리포트)은 이미 있음. 선결 조건: 인증/멀티유저(Phase 1), 결제 PG 연동(Toss/Stripe 등, PCI 컴플라이언스는 PG에 위임), 크레딧 원장 reserve→settle(생성 실패 시 환불) 트랜잭션 설계, 가격/마진 정책, 청구·세금·환불 정책. 수익화는 실제 수요 확인 후 착수 — 지금은 설계·기록만 하고 v0 로드맵(UI→배포→포트폴리오)은 그대로 유지한다. (사용자 2026-07-21 제안, park 결정.)
