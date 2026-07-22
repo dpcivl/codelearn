@@ -852,4 +852,133 @@ describe('RepositoryDetailPage', () => {
       expect(getRepoSpy).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('repository delete (design doc repository-deletion.md §②E, task addendum: 상세에도 버튼)', () => {
+    it('disables the delete button while the repository is INDEXING, with a hint message', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('INDEXING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+
+      expect(await screen.findByRole('button', { name: '레포 삭제' })).toBeDisabled();
+      expect(
+        await screen.findByText('인덱싱 중에는 삭제할 수 없습니다. 완료 후 다시 시도하세요.'),
+      ).toBeInTheDocument();
+    });
+
+    it('disables the delete button while the repository is PENDING', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('PENDING'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+
+      expect(await screen.findByRole('button', { name: '레포 삭제' })).toBeDisabled();
+    });
+
+    it('enables the delete button once the repository is READY', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+
+      expect(await screen.findByRole('button', { name: '레포 삭제' })).not.toBeDisabled();
+    });
+
+    it('enables the delete button for a FAILED repository too', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('FAILED'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+
+      expect(await screen.findByRole('button', { name: '레포 삭제' })).not.toBeDisabled();
+    });
+
+    it('does not call deleteRepository just from clicking the button -- shows the confirm dialog first', async () => {
+      const deleteSpy = vi.spyOn(repositoriesApi, 'deleteRepository');
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      fireEvent.click(await screen.findByRole('button', { name: '레포 삭제' }));
+
+      expect(await screen.findByText('레포 삭제 확인')).toBeInTheDocument();
+      expect(deleteSpy).not.toHaveBeenCalled();
+    });
+
+    it('does not call deleteRepository when the confirm dialog is cancelled', async () => {
+      const deleteSpy = vi.spyOn(repositoriesApi, 'deleteRepository');
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      fireEvent.click(await screen.findByRole('button', { name: '레포 삭제' }));
+      const dialog = await screen.findByRole('alertdialog');
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '취소' }));
+
+      expect(screen.queryByText('레포 삭제 확인')).not.toBeInTheDocument();
+      expect(deleteSpy).not.toHaveBeenCalled();
+    });
+
+    it('calls deleteRepository and navigates to /repositories after confirming', async () => {
+      const deleteSpy = vi.spyOn(repositoriesApi, 'deleteRepository').mockResolvedValue(undefined);
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      render(
+        <MemoryRouter initialEntries={['/repositories/7']}>
+          <Routes>
+            <Route path="/repositories/:repositoryId" element={<RepositoryDetailPage />} />
+            <Route path="/repositories" element={<div>레포 목록 페이지</div>} />
+          </Routes>
+        </MemoryRouter>,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: '레포 삭제' }));
+      const dialog = await screen.findByRole('alertdialog');
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '삭제 (되돌릴 수 없음)' }));
+
+      await waitFor(() => expect(deleteSpy).toHaveBeenCalledWith(7));
+      expect(await screen.findByText('레포 목록 페이지')).toBeInTheDocument();
+    });
+
+    it('shows an error message and stays on the page when deleteRepository fails (e.g. 409)', async () => {
+      const deleteSpy = vi
+        .spyOn(repositoriesApi, 'deleteRepository')
+        .mockRejectedValue(new Error('인덱싱 중에는 삭제할 수 없습니다. 완료 후 다시 시도하세요.'));
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      fireEvent.click(await screen.findByRole('button', { name: '레포 삭제' }));
+      const dialog = await screen.findByRole('alertdialog');
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '삭제 (되돌릴 수 없음)' }));
+
+      await waitFor(() => expect(deleteSpy).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText(/오류: 인덱싱 중에는 삭제할 수 없습니다/)).toBeInTheDocument();
+      expect(screen.getByText('octocat/hello-world')).toBeInTheDocument();
+    });
+
+    it('includes the identifier and irreversibility warning in the confirm dialog text', async () => {
+      vi.spyOn(repositoriesApi, 'getRepository').mockResolvedValue(repo('READY'));
+      vi.spyOn(materialsApi, 'listMaterials').mockResolvedValue([]);
+      vi.spyOn(costApi, 'getRepositoryCost').mockResolvedValue(readyCost);
+
+      renderDetail();
+      fireEvent.click(await screen.findByRole('button', { name: '레포 삭제' }));
+      const dialog = await screen.findByRole('alertdialog');
+
+      expect(within(dialog).getByText(/되돌릴 수 없습니다/)).toBeInTheDocument();
+      expect(within(dialog).getByText(/octocat\/hello-world/)).toBeInTheDocument();
+    });
+  });
 });

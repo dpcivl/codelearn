@@ -3,7 +3,12 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatusBadge } from '../components/StatusBadge';
 import { EmptyState, ErrorState, LoadingState } from '../components/RequestState';
-import { getRepository, getRepositoryProgress, getRepositorySections } from '../api/repositories';
+import {
+  deleteRepository,
+  getRepository,
+  getRepositoryProgress,
+  getRepositorySections,
+} from '../api/repositories';
 import { listMaterials, generateMaterial } from '../api/materials';
 import { getRepositoryCost, formatUsd } from '../api/cost';
 import { getGenerationEstimate } from '../api/generationEstimate';
@@ -112,6 +117,28 @@ export function RepositoryDetailPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
+  // Delete confirm gate (design doc repository-deletion.md §②E). PENDING/INDEXING blocks
+  // the button up front, mirroring the backend's 409 (design §②B), so this dialog only
+  // ever opens for READY/FAILED repositories.
+  const isDeletable = repoState.data?.status === 'READY' || repoState.data?.status === 'FAILED';
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  async function handleConfirmDelete() {
+    setShowDeleteConfirm(false);
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteRepository(id);
+      navigate('/repositories');
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : '레포 삭제에 실패했습니다.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   const effectiveMaterialType =
     materialTypeOption === CUSTOM_MATERIAL_TYPE ? customMaterialType.trim() : materialTypeOption;
 
@@ -170,7 +197,19 @@ export function RepositoryDetailPage() {
           <div className={styles.meta}>
             <h2>{repoState.data.identifier}</h2>
             <StatusBadge status={repoState.data.status} />
+            <button
+              type="button"
+              className={styles.dangerButton}
+              disabled={!isDeletable || deleting}
+              onClick={() => setShowDeleteConfirm(true)}
+            >
+              {deleting ? '삭제 중...' : '레포 삭제'}
+            </button>
           </div>
+          {!isDeletable && (
+            <p className={styles.metaSub}>인덱싱 중에는 삭제할 수 없습니다. 완료 후 다시 시도하세요.</p>
+          )}
+          {deleteError && <ErrorState message={deleteError} />}
           {repoState.data.status === 'FAILED' && (
             <ErrorState message={repoState.data.errorMessage ?? '알 수 없는 오류로 인덱싱이 실패했습니다.'} />
           )}
@@ -190,6 +229,19 @@ export function RepositoryDetailPage() {
             </p>
           )}
         </>
+      )}
+
+      {showDeleteConfirm && repoState.data && (
+        <ConfirmDialog
+          title="레포 삭제 확인"
+          warning={
+            `경고: 이 작업은 되돌릴 수 없습니다. '${repoState.data.identifier}' 레포의 인덱싱 결과, ` +
+            '생성된 학습자료, 비용 이력이 모두 함께 삭제됩니다.'
+          }
+          confirmLabel="삭제 (되돌릴 수 없음)"
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setShowDeleteConfirm(false)}
+        />
       )}
 
       <h3>비용 (이 레포)</h3>

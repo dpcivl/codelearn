@@ -11,6 +11,7 @@ import com.codelearn.service.IndexingProgressService;
 import com.codelearn.service.IndexingTriggerService;
 import com.codelearn.service.LocalSourceProperties;
 import com.codelearn.service.RepoFeatureService;
+import com.codelearn.service.RepositoryDeletionService;
 import com.codelearn.service.RepositoryNotFoundException;
 import com.codelearn.web.dto.FeatureSectionResponse;
 import com.codelearn.web.dto.GenerationEstimateResponse;
@@ -22,6 +23,7 @@ import java.nio.file.Path;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -45,19 +47,22 @@ public class RepositoryController {
     private final RepoFeatureService repoFeatureService;
     private final IndexingProgressService indexingProgressService;
     private final GenerationEstimateService generationEstimateService;
+    private final RepositoryDeletionService repositoryDeletionService;
 
     public RepositoryController(IndexingTriggerService indexingTriggerService,
                                  RepositoryRepository repositoryRepository,
                                  LocalSourceProperties localSourceProperties,
                                  RepoFeatureService repoFeatureService,
                                  IndexingProgressService indexingProgressService,
-                                 GenerationEstimateService generationEstimateService) {
+                                 GenerationEstimateService generationEstimateService,
+                                 RepositoryDeletionService repositoryDeletionService) {
         this.indexingTriggerService = indexingTriggerService;
         this.repositoryRepository = repositoryRepository;
         this.localSourceProperties = localSourceProperties;
         this.repoFeatureService = repoFeatureService;
         this.indexingProgressService = indexingProgressService;
         this.generationEstimateService = generationEstimateService;
+        this.repositoryDeletionService = repositoryDeletionService;
     }
 
     @PostMapping
@@ -93,6 +98,21 @@ public class RepositoryController {
         Repository repository = repositoryRepository.findById(id)
                 .orElseThrow(() -> new RepositoryNotFoundException(id));
         return ResponseEntity.ok(toResponse(repository));
+    }
+
+    /**
+     * Deletes a repository and (via DB cascade) everything derived from it -- source files,
+     * chunks, summaries, learning materials, feature sections, and LLM call log rows
+     * (design doc repository-deletion.md §②A/C). No response body: the deleted resource has
+     * no meaningful representation. PENDING/INDEXING repositories are rejected with 409
+     * ({@code RepositoryDeletionNotAllowedException}, design §②B) -- deleting mid-index would
+     * let the background indexing thread keep spending LLM calls against a row that no
+     * longer exists, with no observable failure anywhere.
+     */
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> delete(@PathVariable Long id) {
+        repositoryDeletionService.delete(id);
+        return ResponseEntity.noContent().build();
     }
 
     /**

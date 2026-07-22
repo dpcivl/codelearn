@@ -46,3 +46,15 @@ export function getRepositorySections(id: number): Promise<FeatureSectionRespons
 export function createRepository(request: RepositoryCreateRequest): Promise<RepositoryResponse> {
   return apiClient.post<RepositoryResponse>('/repositories', request);
 }
+
+/**
+ * `DELETE /repositories/{id}` -- hard-deletes the repository and (via DB cascade) every
+ * derived row: indexed files/chunks/summaries, learning materials, feature sections, and
+ * LLM call log rows (design doc repository-deletion.md §②A/C). No LLM cost -- this is
+ * plain data deletion, not gated by `ConfirmDialog`'s "실비용 발생" wording, but callers
+ * MUST still confirm first given it is irreversible (design §②E). Rejected with a 409
+ * `ApiError` while the repository is PENDING/INDEXING (design §②B).
+ */
+export function deleteRepository(id: number): Promise<void> {
+  return apiClient.delete<void>(`/repositories/${id}`);
+}

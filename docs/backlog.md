@@ -136,6 +136,16 @@
 
 - ~~**[정리] `existsEmbeddedByRepositoryId`와 `countEmbeddedByRepositoryId` WHERE절 중복**~~ — **완료 (2026-07-22)**. `CodeChunkRepository.existsEmbeddedByRepositoryId` 메서드와 그 Javadoc을 삭제하고, `GenerationService`/`GenerationEstimateService`의 두 호출부를 `countEmbeddedByRepositoryId(id) == 0`로 교체해 WHERE절을 하나로 통합(위 후보 (b) 채택). `CodeChunkRepositoryTest`의 exists 4종 엣지 테스트는 `countEmbeddedByRepositoryId` 기반으로 재타겟해 커버리지 보존. 동작·HTTP 상태 불변, 신규 의존성/LLM/스키마 0.
 
+## 레포 삭제 기능에서 나온 후속(비차단) — `docs/design/repository-deletion.md` R3
+
+- **삭제와 동시 생성 요청 레이스** — `GenerationService`가 이미 읽어온 `Repository`/`source_file`/
+  `code_chunk`로 학습자료 생성 중인데 그 사이 같은 레포가 삭제되면, RAG 검색 + Sonnet 호출(수 초
+  ~수십 초, 이미 비용 발생) 뒤 `learning_material` insert 시점에 레포가 없어 FK 위반으로 실패할
+  수 있다. 확률이 낮고(같은 레포에 삭제·생성을 동시에 트리거하는 경우는 v0 1인 사용자 스케일에서
+  드묾) 완전 차단하려면 생성 경로에 "삭제 중" 락이 필요해 이번 삭제 슬라이스 범위를 넘는
+  오버엔지니어링으로 판단, 설계 단계에서 완화 없이 문서화만 하기로 결정했다. 필요해지면
+  `RepositoryDeletionService.delete`에 생성 진행 중 여부 체크를 추가하는 후속 슬라이스로 분리.
+
 ## 배치 API 인덱싱 — 설계 완료·구현 보류 (park, 2026-07-21)
 
 - **`docs/design/batch-api-indexing.md`** 설계 완료. 정량 근거로 **지금 구현 안 함** 결정(`docs/decisions.md` "배치 API 인덱싱: 정량 근거로 보류" 참조). 파일별 Haiku 요약을 Message Batches API(입출력 50% 할인)로 전환하는 슬라이스지만, 인덱싱 레포당 1회 재사용이라 절감액이 작고(추정 레포당 ≈$0.33) 파이프라인 2단계 재구조화·스레드풀 점유·`/progress`/하트비트 설계 충돌 등 복잡도가 크다. 다시 꺼낼 조건: 멀티유저 볼륨 증가 / 대형 레포 / `/progress` 재설계. 착수 시 설계 §②~§⑦ 그대로 사용.

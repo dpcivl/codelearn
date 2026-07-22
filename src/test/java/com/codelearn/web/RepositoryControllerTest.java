@@ -2,9 +2,11 @@ package com.codelearn.web;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -25,6 +27,8 @@ import com.codelearn.service.IndexingTriggerService;
 import com.codelearn.service.LocalSourceProperties;
 import com.codelearn.service.NoIndexedContentException;
 import com.codelearn.service.RepoFeatureService;
+import com.codelearn.service.RepositoryDeletionNotAllowedException;
+import com.codelearn.service.RepositoryDeletionService;
 import com.codelearn.service.RepositoryNotFoundException;
 import com.codelearn.service.RepositoryNotReadyException;
 import com.codelearn.web.dto.GenerationEstimateResponse;
@@ -75,6 +79,9 @@ class RepositoryControllerTest {
 
     @MockBean
     private GenerationEstimateService generationEstimateService;
+
+    @MockBean
+    private RepositoryDeletionService repositoryDeletionService;
 
     // Default stub matching application.yml's local-dev defaults (enabled=true, no base
     // directory restriction) -- design §0.5's "existing LOCAL test stays green" claim
@@ -248,6 +255,44 @@ class RepositoryControllerTest {
 
         mockMvc.perform(get("/repositories/999"))
                 .andExpect(status().isNotFound());
+    }
+
+    // --- repository-deletion.md: DELETE /repositories/{id} ---
+
+    @Test
+    void deleteReturns204NoContentOnSuccess() throws Exception {
+        mockMvc.perform(delete("/repositories/9"))
+                .andExpect(status().isNoContent())
+                .andExpect(content().string(""));
+
+        verify(repositoryDeletionService).delete(9L);
+    }
+
+    @Test
+    void deleteReturns404WhenTheRepositoryDoesNotExist() throws Exception {
+        doThrow(new RepositoryNotFoundException(999L)).when(repositoryDeletionService).delete(999L);
+
+        mockMvc.perform(delete("/repositories/999"))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void deleteReturns409WhenTheRepositoryIsIndexing() throws Exception {
+        doThrow(new RepositoryDeletionNotAllowedException(10L, RepositoryStatus.INDEXING))
+                .when(repositoryDeletionService).delete(10L);
+
+        mockMvc.perform(delete("/repositories/10"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error").value(org.hamcrest.Matchers.containsString("삭제할 수 없습니다")));
+    }
+
+    @Test
+    void deleteReturns409WhenTheRepositoryIsPending() throws Exception {
+        doThrow(new RepositoryDeletionNotAllowedException(11L, RepositoryStatus.PENDING))
+                .when(repositoryDeletionService).delete(11L);
+
+        mockMvc.perform(delete("/repositories/11"))
+                .andExpect(status().isConflict());
     }
 
     // --- Week 6: errorMessage field (design doc week6-indexing-status.md §②A) ---

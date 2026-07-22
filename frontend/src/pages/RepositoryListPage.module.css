@@ -70,6 +70,20 @@
   color: var(--color-text-muted);
 }
 
+.dangerButton {
+  background: var(--color-danger-bg);
+  border: 1px solid var(--color-danger-border);
+  border-radius: var(--radius);
+  padding: 0.3rem 0.7rem;
+  color: var(--color-danger);
+  font-size: 0.85rem;
+}
+
+.dangerButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* FAILED-row failure reason, 1-line summary (design doc week6-indexing-status.md §②C,
    backlog "RepositoryListPage FAILED 행 1줄 요약 미구현"). Full text is still in the DOM
    (title attribute + text content) for accessibility/tests -- only the visual line is
