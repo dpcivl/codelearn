@@ -4,6 +4,7 @@
 
 plugins {
     java
+    jacoco
     id("org.springframework.boot") version "3.3.4"
     id("io.spring.dependency-management") version "1.1.6"
 }
@@ -51,6 +52,37 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Report-only, always-on coverage (backlog: "JaCoCo 커버리지 상시화"). `./gradlew test`
+    // now produces an HTML+XML coverage report as a side effect, with no build-breaking
+    // threshold -- see jacocoTestReport below. finalizedBy (not dependsOn on test itself)
+    // so the report still gets generated even when some tests fail.
+    finalizedBy(tasks.jacocoTestReport)
+}
+
+// JaCoCo tool version left at the Gradle-8.10.2-bundled default (0.8.12), which already
+// supports Java 21 bytecode -- no need to pin an external coordinate.
+tasks.jacocoTestReport {
+    dependsOn(tasks.test)
+    reports {
+        html.required.set(true)
+        xml.required.set(true)
+    }
+    // Light, justified exclusions only -- not a way to hide untested code:
+    //   - CodelearnApplication: Spring Boot main()/@SpringBootApplication bootstrap, no
+    //     branching logic of our own to cover.
+    //   - web/dto/**: plain Java records used as request/response DTOs, no logic.
+    // Everything else (service/, llm/, indexing/, domain/, repository/, web/ controllers)
+    // stays fully in the report.
+    classDirectories.setFrom(
+        classDirectories.files.map {
+            fileTree(it) {
+                exclude(
+                    "com/codelearn/CodelearnApplication.class",
+                    "com/codelearn/web/dto/**",
+                )
+            }
+        }
+    )
 }
 
 // --- Week 6: React frontend (Vite) build integration ------------------------------
